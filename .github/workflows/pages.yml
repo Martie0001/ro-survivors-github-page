@@ -39,3 +39,4 @@ jobs:
       - name: Deploy the site
         id: deployment
         uses: actions/deploy-pages@v4
+# Initialize the deployment workflow in this fork.
