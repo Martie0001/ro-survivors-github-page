@@ -1,5 +1,5 @@
 // Audited, fully registered items without an existing local acquisition route.
-// Waghnak (1801), retired ores and the in-run Artifact identities stay excluded.
+// Retired ores and the in-run Artifact identities stay excluded.
 export const STANDALONE_GEAR_IDS = Object.freeze([
   5038, 2299, 2256, 5013, 2234, 2311, 2353, 2367, 2515, 2507, 2418,
   2419, 2115, 2614, 2678, 2679, 1124, 1131, 1138, 1466, 1722, 1734,
@@ -7,6 +7,12 @@ export const STANDALONE_GEAR_IDS = Object.freeze([
   13303, 13001, 13156, 13160, 1252, 1254, 1256, 1262, 1803, 1805, 1809,
   1812, 1813, 1550, 1553, 1555, 1557, 1558, 1901, 1905, 1909, 1913,
   1950, 1954, 1958, 1964, 1217, 13006, 2322, 2527,
+  // Lantern Festival variants with complete native definitions and icons, but
+  // no current monster/story acquisition route (including Pyramid).
+  1118, 1209, 1213, 1352, 1409, 1461, 1506, 2227, 2506, 2623, 2625, 5167, 13435,
+  // Waghnak uses its native Taekwon definition with no weapon type, just as
+  // the native story reward 1806 does. A missing sprite is not a new wtype.
+  1801,
 ]);
 export const STANDALONE_CARD_IDS = Object.freeze([4003, 4007, 4085, 4143, 4144]);
 
@@ -17,6 +23,143 @@ const gearSlots = new Set([
 ]);
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isAmount = (value) => Number.isSafeInteger(value) && value >= 0;
+
+// Ms008's original account-wide reward. The existing mailbox UI consumes this
+// local adapter instead of the online API in standalone mode.
+export const ARENA_PRIZE_CARD = 94147;
+const ARENA_MAIL_ID = 1;
+export function createStandaloneArenaMailbox({ getStash, saveStash, now = Date.now }) {
+  const getMail = (account) => account.standaloneArenaMail;
+  const ownsPrize = (account) => [94147, 94148].some(id =>
+    (account.cards?.[id] ?? 0) > 0 || account.inventory?.some(item => item.cards?.includes(id)));
+  const update = (account, mail) => saveStash({ ...account, standaloneArenaMail: mail });
+  const list = () => {
+    const mail = getMail(getStash());
+    if (!mail || mail.deleted) return { mail: [], unread: 0, pending: 0 };
+    return {
+      mail: [{
+        id: ARENA_MAIL_ID, kind: "gift", at: mail.at, read: !!mail.read, claimed: !!mail.claimed,
+        title: { es: "Desafío de Ms008", en: "Ms008's Challenge", zh: "Ms008 的挑戰" },
+        body: { es: "Has vencido a todos los jefes.", en: "You defeated every boss.", zh: "你擊敗了所有頭目。請領取巴風特卡片［獎品］。" },
+        attach: { cards: { [ARENA_PRIZE_CARD]: 1 }, bound: true },
+      }],
+      unread: mail.read ? 0 : 1, pending: mail.claimed ? 0 : 1,
+    };
+  };
+  const required = (id) => {
+    const account = getStash(), mail = getMail(account);
+    if (id !== ARENA_MAIL_ID || !mail || mail.deleted) throw new Error("Mail not found");
+    return { account, mail };
+  };
+  return Object.freeze({
+    award({ stageId, elapsed, kills, bosses, character, won }) {
+      if (stageId !== "mvp_arena" || won !== true || !character || character.dev || character.id === "dev"
+          || !Number.isFinite(elapsed) || !isRecord(kills) || !Array.isArray(bosses) || !bosses.length
+          || !Object.values(kills).every(isAmount)
+          || !bosses.every(boss => elapsed >= boss.t && isAmount(kills[boss.id]) && kills[boss.id] >= 1)) return null;
+      const account = getStash();
+      if (getMail(account)) return "had";
+      if (ownsPrize(account)) {
+        update(account, { at: now(), read: true, claimed: true, deleted: true });
+        return "had";
+      }
+      update(account, { at: now(), read: false, claimed: false, deleted: false });
+      return "sent";
+    },
+    list,
+    read() {
+      const account = getStash(), mail = getMail(account);
+      if (mail && !mail.deleted && !mail.read) update(account, { ...mail, read: true });
+    },
+    claim(id) {
+      const { account, mail } = required(id);
+      if (mail.claimed) throw new Error("Mail already claimed");
+      const cards = { ...account.cards };
+      if (!ownsPrize(account)) cards[ARENA_PRIZE_CARD] = 1;
+      saveStash({ ...account, cards, standaloneArenaMail: { ...mail, read: true, claimed: true } });
+    },
+    delete(id) {
+      const { account, mail } = required(id);
+      if (!mail.claimed) throw new Error("Claim the attachment first");
+      update(account, { ...mail, deleted: true });
+      return list();
+    },
+  });
+}
+
+// The native preset NPC has three slots per character. Keep its snapshots
+// in the same exported account document as equipment and reward state.
+const PRESET_SLOTS = 3;
+const validPresetOwner = id => typeof id === "string" && /^[\w-]{1,40}$/.test(id)
+  && !["__proto__", "constructor", "prototype", "dev"].includes(id);
+const validPresetSlot = slot => Number.isInteger(slot) && slot >= 0 && slot < PRESET_SLOTS;
+export function validStandalonePresetData(data) {
+  return isRecord(data) && data.v === 1 && typeof data.j === "string"
+    && Array.isArray(data.s) && data.s.length === 6 && data.s.every(isAmount)
+    && isRecord(data.t) && Object.values(data.t).every(isAmount)
+    && isRecord(data.e) && Object.values(data.e).every(pair =>
+      Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && isAmount(pair[1]))
+    && isAmount(data.d) && typeof data.p === "string"
+    && (data.sp === undefined || isAmount(data.sp))
+    && (data.c === undefined || isRecord(data.c) && Object.values(data.c).every(cards =>
+      Array.isArray(cards) && cards.every(card => card === null || isAmount(card))))
+    && (data.w === undefined || isRecord(data.w))
+    && JSON.stringify(data).length <= 4096;
+}
+export function validStandalonePresets(presets) {
+  return isRecord(presets) && Object.entries(presets).every(([id, rows]) =>
+    validPresetOwner(id) && Array.isArray(rows) && rows.length <= PRESET_SLOTS
+    && new Set(rows.map(row => row?.slot)).size === rows.length
+    && rows.every(row => isRecord(row) && validPresetSlot(row.slot) && isAmount(row.at)
+      && (row.name === undefined || typeof row.name === "string" && row.name.length <= 20)
+      && validStandalonePresetData(row.data)));
+}
+export function createStandalonePresetStore({ getStash, saveStash, getCharacter, now = Date.now }) {
+  const requireOwner = id => {
+    if (!validPresetOwner(id) || !getCharacter(id)) throw new Error("Invalid character");
+  };
+  const rowsFor = (account, id) => account.standalonePresets?.[id] ?? [];
+  const write = (account, id, rows) => {
+    const presets = { ...account.standalonePresets };
+    if (rows.length) presets[id] = rows;
+    else delete presets[id];
+    saveStash({ ...account, standalonePresets: presets });
+  };
+  const requireSlot = slot => {
+    if (!validPresetSlot(slot)) throw new Error("Invalid preset slot");
+  };
+  return Object.freeze({
+    list(id) {
+      requireOwner(id);
+      return structuredClone(rowsFor(getStash(), id));
+    },
+    save(id, slot, data) {
+      requireOwner(id); requireSlot(slot);
+      if (data !== null && !validStandalonePresetData(data)) throw new Error("Invalid preset");
+      const account = getStash(), rows = rowsFor(account, id), previous = rows.find(row => row.slot === slot);
+      const next = rows.filter(row => row.slot !== slot);
+      if (data !== null) next.push({ slot, at: now(), ...(previous?.name ? {name:previous.name} : {}), data:structuredClone(data) });
+      write(account, id, next.sort((a,b) => a.slot-b.slot));
+    },
+    rename(id, slot, name) {
+      requireOwner(id); requireSlot(slot);
+      if (typeof name !== "string" || name.trim().length > 20) throw new Error("Invalid preset name");
+      const account = getStash(), rows = rowsFor(account, id), trimmed = name.trim();
+      if (!rows.some(row => row.slot === slot)) throw new Error("Preset is empty");
+      write(account, id, rows.map(row => {
+        if (row.slot !== slot) return row;
+        const {name:oldName, ...rest} = row;
+        return trimmed ? {...rest, name:trimmed} : rest;
+      }));
+      return trimmed || null;
+    },
+    forget(id) {
+      if (!validPresetOwner(id)) return;
+      const account = getStash();
+      if (Object.hasOwn(account.standalonePresets ?? {}, id)) write(account, id, []);
+    },
+  });
+}
 
 export class StandaloneCollectionError extends Error {
   constructor(code) {
@@ -71,8 +214,12 @@ export function createStandaloneCollectionStore(adapters) {
   const gearOffer = (current, id) => {
     if (!gearIds.has(id)) fail("invalid");
     const definition = sync(getGear, id);
+    const nativeWaghnak = id === 1801 && definition?.slot === "weapon"
+      && definition.jobs?.length === 1 && definition.jobs[0] === "taekwon";
     if (!isRecord(definition) || !gearSlots.has(definition.slot) || definition.starter
-        || !validBonuses(definition) || (definition.slot === "weapon" && !definition.wtype)) fail("unavailable");
+        || !validBonuses(definition)
+        || (definition.slot === "weapon" && !definition.wtype && !nativeWaghnak)) fail("unavailable");
+    if (id === 1801 && !nativeWaghnak) fail("unavailable");
     if ((definition.gender && definition.gender !== current.look.gender)
         || sync(canEquip, current, definition) !== true) fail("unavailable");
     const slots = sync(cardSlots, id, 0);
@@ -81,7 +228,7 @@ export function createStandaloneCollectionStore(adapters) {
       itemId: id, quality: 0, tier: 1, affixes: [],
       cards: Array.from({ length: slots }, () => null),
     };
-    return { id, prototype, price: price(sync(gearSellPrice, prototype), 5) };
+    return { id, slot: definition.slot, prototype, price: price(sync(gearSellPrice, prototype), 5) };
   };
   const cardOffer = (id) => {
     if (!cardIds.has(id)) fail("invalid");
@@ -104,10 +251,23 @@ export function createStandaloneCollectionStore(adapters) {
   return Object.freeze({
     catalog(characterId) {
       const current = character(characterId);
+      const account = stash();
+      const counts = new Map();
+      const socketed = new Map();
+      for (const item of account.inventory) {
+        counts.set(item.itemId, (counts.get(item.itemId) ?? 0) + 1);
+        for (const card of item.cards ?? []) {
+          if (card !== null) socketed.set(card, (socketed.get(card) ?? 0) + 1);
+        }
+      }
       return {
-        balance: stash().kafra,
-        gear: offers(STANDALONE_GEAR_IDS, (id) => gearOffer(current, id)),
-        cards: offers(STANDALONE_CARD_IDS, cardOffer),
+        balance: account.kafra,
+        gear: offers(STANDALONE_GEAR_IDS, (id) => gearOffer(current, id)).map(offer => ({
+          ...offer, owned: counts.get(offer.id) ?? 0,
+        })),
+        cards: offers(STANDALONE_CARD_IDS, cardOffer).map(offer => ({
+          ...offer, owned: account.cards[offer.id] ?? 0, socketed: socketed.get(offer.id) ?? 0,
+        })),
       };
     },
     buyGear(characterId, id) {
@@ -171,7 +331,18 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
     failed: () => tr("No se pudo completar la operación.", "The transaction could not be completed.", "無法完成這筆交易。", "Não foi possível concluir a operação.", "処理を完了できませんでした。"),
   };
   const errorText = (error) => (errors[error?.code] ?? errors.failed)();
-  let category = "gear", query = "", active = true;
+  let category = "gear", query = "", slot = "", affordable = false, unowned = false, active = true;
+  const slotNames = {
+    head_top: () => tr("Cabeza (sup.)", "Upper head", "頭上", "Cabeça (sup.)", "頭上段"),
+    head_mid: () => tr("Cabeza (med.)", "Middle head", "頭中", "Cabeça (meio)", "頭中段"),
+    head_low: () => tr("Cabeza (inf.)", "Lower head", "頭下", "Cabeça (inf.)", "頭下段"),
+    weapon: () => tr("Arma", "Weapon", "武器", "Arma", "武器"),
+    shield: () => tr("Escudo", "Shield", "盾牌", "Escudo", "盾"),
+    armor: () => tr("Armadura", "Armor", "盔甲", "Armadura", "鎧"),
+    garment: () => tr("Capa", "Garment", "披肩", "Capa", "肩にかける物"),
+    shoes: () => tr("Calzado", "Shoes", "鞋子", "Calçados", "靴"),
+    acc: () => tr("Accesorio", "Accessory", "飾品", "Acessório", "アクセサリー"),
+  };
   const label = (kind, id) => kind === "gear" ? (adapters.itemName?.(id) ?? String(id))
     : kind === "card" ? (adapters.cardName?.(id) ?? String(id))
       : id;
@@ -193,26 +364,59 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
       adapters.showDialog(title(), `<div class="standalone-collection"><p class="error">${escapeHTML(errorText(failure))}</p></div>`, backOptions());
       return;
     }
-    const entries = category === "gear" ? catalog.gear.filter((entry) =>
-      `${label("gear", entry.id)} ${entry.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim()))
-      : catalog.cards;
+    const source = category === "gear" ? catalog.gear : catalog.cards;
+    const entries = source.filter(entry =>
+      `${label(category, entry.id)} ${entry.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())
+      && (category !== "gear" || !slot || entry.slot === slot)
+      && (!affordable || entry.price <= catalog.balance)
+      && (!unowned || entry.owned + (entry.socketed ?? 0) === 0));
     const tabs = Object.entries(names).map(([id, name]) =>
       `<button class="inv-chip${category === id ? " active" : ""}" data-sc-category="${id}">${escapeHTML(name())}</button>`).join("");
-    const search = category === "gear" ? `<p><input type="search" data-sc-search value="${escapeHTML(query)}" placeholder="${escapeHTML(tr("Buscar equipo", "Search gear", "搜尋裝備", "Buscar equipamento", "装備を検索"))}" aria-label="${escapeHTML(tr("Buscar equipo", "Search gear", "搜尋裝備", "Buscar equipamento", "装備を検索"))}"></p>` : "";
+    const searchLabel = tr("Buscar", "Search", "搜尋名稱或編號", "Buscar", "検索");
+    const search = `<p><input type="search" data-sc-search value="${escapeHTML(query)}" placeholder="${escapeHTML(searchLabel)}" aria-label="${escapeHTML(searchLabel)}"></p>`;
+    const chip = (attr, value, selected, text) => `<button class="inv-chip${selected ? " active" : ""}" ${attr}="${escapeHTML(value)}" aria-pressed="${selected}">${escapeHTML(text)}</button>`;
+    const slots = category === "gear" ? '<div class="inv-filters">' +
+      chip("data-sc-slot", "", !slot, tr("Todo", "All slots", "全部部位", "Todos", "全装備部位")) +
+      [...new Set(catalog.gear.map(entry => entry.slot))].map(id => chip("data-sc-slot", id, slot === id, slotNames[id]())).join("") + '</div>' : "";
+    const filters = '<div class="inv-filters">' +
+      chip("data-sc-filter", "affordable", affordable, tr("Al alcance", "Affordable", "只顯示可購買", "Ao alcance", "購入可能")) +
+      chip("data-sc-filter", "unowned", unowned, tr("Sin poseer", "Not owned", "只顯示未持有", "Não possuído", "未所持")) + '</div>';
     const note = category === "gear" ? tr("Equipo común de tier 1 para este personaje.", "Common tier 1 gear this character can use.", "此角色可使用的普通品質、第 1 階裝備。", "Equipamento comum do tier 1 para este personagem.", "このキャラクターが使えるTier 1のコモン装備です。") : "";
     const rows = entries.map((entry) => {
       const picture = icon(category, entry.id);
       const disabled = catalog.balance < entry.price;
       const text = `${tr("Comprar", "Buy", "購買", "Comprar", "購入")} · ${amount(entry.price)}`;
-      return `<div class="ore-row sc-item-row${picture ? "" : " sc-item-row--text"}">${picture ? `<img src="${escapeHTML(picture)}" alt="">` : ""}<div class="cand-info"><b>${escapeHTML(label(category, entry.id))}</b><small>${escapeHTML(category === "gear" ? "Tier 1" : names.card())}</small></div><div class="ore-buy"><button class="ro-btn small" data-sc-buy="${escapeHTML(entry.id)}"${disabled ? " disabled" : ""}>${escapeHTML(text)}</button></div></div>`;
+      const owned = tr("En posesión", "Owned", "持有", "Possuído", "所持") + " " + entry.owned;
+      const details = category === "gear"
+        ? [slotNames[entry.slot](), "Tier 1", tr("Ranuras", "Card slots", "卡槽", "Slots", "カードスロット") + " " + entry.prototype.cards.length, owned]
+        : [names.card(), owned, tr("Insertadas", "Socketed", "已鑲嵌", "Inseridas", "装着済み") + " " + entry.socketed];
+      if (category === "gear" && entry.id === 1801) details.push(tr("Aspecto sin arma", "Unarmed appearance", "暫用徒手外觀", "Aparência sem arma", "素手の外観"));
+      return `<div class="ore-row sc-item-row${picture ? "" : " sc-item-row--text"}">${picture ? `<img src="${escapeHTML(picture)}" alt="">` : ""}<div class="cand-info"><b>${escapeHTML(label(category, entry.id))}</b><small>${escapeHTML(details.join(" · "))}</small></div><div class="ore-buy"><button class="ro-btn small" data-sc-buy="${escapeHTML(entry.id)}"${disabled ? " disabled" : ""}>${escapeHTML(text)}</button></div></div>`;
     }).join("");
     const empty = tr("Nada para este filtro.", "No matching items.", "沒有符合條件的物品。", "Nenhum item correspondente.", "該当するアイテムがありません。");
-    adapters.showDialog(title(), `<div class="standalone-collection"><div class="inv-filters">${tabs}</div>${search}${note ? `<p class="muted">${escapeHTML(note)}</p>` : ""}<div class="ore-list">${rows || `<p>${escapeHTML(empty)}</p>`}</div><p>${escapeHTML(tr("Puntos Kafra", "Kafra Points", "卡普拉點數", "Pontos Kafra", "カプラポイント"))}: <b>${escapeHTML(amount(catalog.balance))}</b></p>${message ? `<p${error ? ' class="error"' : ""}>${escapeHTML(message)}</p>` : ""}</div>`, backOptions());
+    adapters.showDialog(title(), `<div class="standalone-collection"><div class="inv-filters">${tabs}</div>${search}${slots}${filters}${note ? `<p class="muted">${escapeHTML(note)}</p>` : ""}<div class="ore-list">${rows || `<p>${escapeHTML(empty)}</p>`}</div><p>${escapeHTML(tr("Puntos Kafra", "Kafra Points", "卡普拉點數", "Pontos Kafra", "カプラポイント"))}: <b>${escapeHTML(amount(catalog.balance))}</b></p>${message ? `<p${error ? ' class="error"' : ""}>${escapeHTML(message)}</p>` : ""}</div>`, backOptions());
     const dialog = root();
     dialog?.querySelectorAll("[data-sc-category]").forEach((button) => {
       button.onclick = () => {
         if (!Object.hasOwn(names, button.dataset.scCategory)) return;
         category = button.dataset.scCategory;
+        query = "";
+        render();
+      };
+    });
+    dialog?.querySelectorAll("[data-sc-slot]").forEach(button => {
+      button.onclick = () => {
+        const next = button.dataset.scSlot;
+        if (next && !Object.hasOwn(slotNames, next)) return;
+        slot = next;
+        render();
+      };
+    });
+    dialog?.querySelectorAll("[data-sc-filter]").forEach(button => {
+      button.onclick = () => {
+        if (button.dataset.scFilter === "affordable") affordable = !affordable;
+        else if (button.dataset.scFilter === "unowned") unowned = !unowned;
+        else return;
         render();
       };
     });

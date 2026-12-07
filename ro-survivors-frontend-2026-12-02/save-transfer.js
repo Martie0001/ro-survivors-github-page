@@ -1,3 +1,6 @@
+import { validStandalonePresets } from "./standalone-content.js";
+import { STANDALONE_TOWER_RESUME_WINDOW } from "./standalone-tower.js";
+
 const format = "ro-survivors-save";
 const version = 1;
 const maxFileBytes = 16 * 1024 * 1024;
@@ -42,7 +45,24 @@ function validAccount(account) {
     account[key] === undefined || isCountMap(account[key]))
     && ["kafra", "dust"].every(key => account[key] === undefined || isCount(account[key]))
     && (account.inventory === undefined || Array.isArray(account.inventory) && account.inventory.every(validGear))
-    && (account.unlocks === undefined || Array.isArray(account.unlocks));
+    && (account.unlocks === undefined || Array.isArray(account.unlocks))
+    && (account.standalonePresets === undefined || validStandalonePresets(account.standalonePresets))
+    && (account.standalonePetAccessories === undefined || (
+      Array.isArray(account.standalonePetAccessories)
+      && account.standalonePetAccessories.every(id => typeof id === "string" && /^[a-z0-9_]{1,80}$/.test(id) && !unsafeKeys.has(id))
+      && new Set(account.standalonePetAccessories).size === account.standalonePetAccessories.length
+    ))
+    && (account.standaloneFestivalCosmetics === undefined || (
+      Array.isArray(account.standaloneFestivalCosmetics)
+      && account.standaloneFestivalCosmetics.every(id => isCount(id) && id > 0)
+      && new Set(account.standaloneFestivalCosmetics).size === account.standaloneFestivalCosmetics.length
+    ))
+    && (account.standaloneArenaMail === undefined || (
+      isRecord(account.standaloneArenaMail)
+      && isCount(account.standaloneArenaMail.at)
+      && ["read", "claimed", "deleted"].every(key => typeof account.standaloneArenaMail[key] === "boolean")
+      && (!account.standaloneArenaMail.deleted || account.standaloneArenaMail.claimed)
+    ));
 }
 
 function validCharacter(character, rules) {
@@ -76,7 +96,35 @@ function validRun(run, isStage) {
     && ["runEggs", "mvpsKilled", "runJewels", "runBalls"].every(key => run[key] === undefined || Array.isArray(run[key]));
 }
 
-function readSave(text, rules) {
+// Summarize both directions using the same saved data, including account-wide
+// additions and the tower checkpoint stored inside the character record.
+export function describeStandaloneSave(data, now = Date.now()) {
+  const characters = data[charactersKey] ?? [], account = data[accountKey];
+  const inventory = account?.inventory ?? characters.flatMap(character => character.inventory ?? []);
+  const cardStores = account?.cards ? [account.cards] : characters.map(character => character.cards ?? {});
+  const towerRuns = characters.filter(character => {
+    const s = character.standaloneTower?.session;
+    return s?.mode === "score" && ["active", "suspended"].includes(s.status) && !s.resumed &&
+      !!s.checkpoint && isCount(s.saved) && now - s.saved <= STANDALONE_TOWER_RESUME_WINDOW;
+  }).length;
+  const mail = account?.standaloneArenaMail;
+  return {
+    inventory, characters: characters.length,
+    runs: characters.filter(character => data[runPrefix + character.id]).length,
+    towerRuns,
+    cards: cardStores.flatMap(Object.values).reduce((total, amount) => total + amount, 0),
+    socketedCards: inventory.reduce((total, item) => total + (item.cards ?? []).filter(Boolean).length, 0),
+    pets: Object.keys(data[petsKey]?.pets ?? {}).length,
+    cosmetics: new Set([...(data[cosmeticsKey]?.owned ?? []), ...(account?.standaloneFestivalCosmetics ?? [])]).size,
+    presets: Object.values(account?.standalonePresets ?? {}).reduce((sum, rows) => sum + rows.length, 0),
+    pendingMail: mail && !mail.deleted && !mail.claimed ? 1 : 0,
+    kafra: account?.kafra ?? 0,
+    jewels: Object.values(account?.jewels ?? {}).reduce((sum, count) => sum + count, 0),
+    towerBest: Math.max(0, ...characters.map(c => isCount(c.endless?.best) ? c.endless.best : 0)),
+  };
+}
+
+export function readSave(text, rules) {
   const save = JSON.parse(text.replace(/^\uFEFF/, ""), (key, value) => {
     if (unsafeKeys.has(key)) throw new Error("Invalid save key");
     return value;
@@ -209,7 +257,7 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
 
   function preview(save, exporting) {
     const characters = save.data[charactersKey];
-    const runs = characters.filter(character => save.data[runPrefix + character.id]).length;
+    const stats = describeStandaloneSave(save.data);
     const confirm = exporting ? {
       label: translate("Descargar JSON", "Download JSON", "下載 JSON", "Baixar JSON", "JSON をダウンロード"),
       primary: true,
@@ -237,59 +285,51 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
     const count = document.createElement("p");
     const counts = [
       [translate("Personajes", "Characters", "角色", "Personagens", "キャラクター"), characters.length],
-      [translate("Partidas en curso", "Suspended runs", "未完成的關卡", "Partidas em andamento", "中断中のプレイ"), runs],
+      [translate("Partidas en curso", "Suspended runs", "未完成的關卡", "Partidas em andamento", "中断中のプレイ"), stats.runs],
+      [translate("Torre suspendida", "Suspended tower runs", "無盡塔續玩", "Torre suspensa", "中断中の塔"), stats.towerRuns],
     ];
     count.textContent = counts.map(([label, total]) => `${label} ${total}`).join(" · ");
     body.appendChild(count);
 
     const sorted = [...characters].sort((left, right) => left.slot - right.slot);
-    if (exporting) {
-      const account = save.data[accountKey];
-      const inventory = account?.inventory ?? sorted.flatMap(character => character.inventory ?? []);
-      const cardStores = account?.cards ? [account.cards] : sorted.map(character => character.cards ?? {});
-      const cardCount = cardStores.flatMap(Object.values).reduce((total, amount) => total + amount, 0);
-      const overview = document.createElement("p");
-      overview.textContent = [
-        [translate("Piezas de equipo", "Gear pieces", "裝備", "Peças de equipamento", "装備"), inventory.length],
-        [translate("Cartas", "Cards", "卡片", "Cartas", "カード"), cardCount],
-        [translate("Mascotas", "Pets", "寵物", "Pets", "ペット"), Object.keys(save.data[petsKey]?.pets ?? {}).length],
-        [translate("Cosméticos", "Cosmetics", "外觀", "Cosméticos", "外見"), save.data[cosmeticsKey]?.owned?.length ?? 0],
-      ].map(([label, total]) => `${label} ${total}`).join(" · ");
-      body.appendChild(overview);
-
-      const entries = document.createElement("div");
-      entries.className = "save-preview-characters";
-      for (const [index, character] of sorted.entries()) {
-        const details = document.createElement("details");
-        details.open = index === 0;
-        const heading = document.createElement("summary");
-        heading.textContent = `${character.name} · ${describeCharacter(character)} · Base Lv ${character.level ?? 1} · Job Lv ${character.jobLevel ?? 1}`;
-        details.appendChild(heading);
-        const equipped = describeEquipment(character, inventory);
-        const itemList = document.createElement("ul");
-        for (const text of equipped.length ? equipped : [
-          translate("Sin equipo puesto", "No equipment worn", "未穿戴裝備", "Sem equipamento equipado", "装備なし"),
-        ]) {
-          const item = document.createElement("li");
-          item.textContent = text;
-          itemList.appendChild(item);
-        }
-        details.appendChild(itemList);
-        entries.appendChild(details);
+    const inventory = stats.inventory;
+    const overview = document.createElement("p");
+    overview.className = "save-preview-overview";
+    overview.textContent = [
+      [translate("Piezas de equipo", "Gear pieces", "裝備", "Peças de equipamento", "装備"), inventory.length],
+      [translate("Cartas", "Cards", "卡片", "Cartas", "カード"), stats.cards],
+      [translate("Cartas equipadas", "Socketed cards", "已鑲嵌卡片", "Cartas equipadas", "装着カード"), stats.socketedCards],
+      [translate("Mascotas", "Pets", "寵物", "Pets", "ペット"), stats.pets],
+      [translate("Cosméticos", "Cosmetics", "外觀", "Cosméticos", "外見"), stats.cosmetics],
+      [translate("Presets", "Presets", "配裝", "Predefinições", "プリセット"), stats.presets],
+      [translate("Correo pendiente", "Pending reward mail", "待領獎勵郵件", "Correio pendente", "未受取報酬"), stats.pendingMail],
+      [translate("Puntos Kafra", "Kafra Points", "卡普拉點數", "Pontos Kafra", "カプラポイント"), stats.kafra],
+      [translate("Gemas", "Jewels", "寶石", "Gemas", "宝石"), stats.jewels],
+      [translate("Mejor piso", "Highest tower floor", "最高塔樓層", "Melhor andar", "最高階"), stats.towerBest],
+    ].map(([label, total]) => `${label} ${total.toLocaleString()}`).join(" · ");
+    body.appendChild(overview);
+    const entries = document.createElement("div");
+    entries.className = "save-preview-characters";
+    for (const [index, character] of sorted.entries()) {
+      const details = document.createElement("details");
+      details.open = index === 0;
+      const heading = document.createElement("summary");
+      heading.textContent = `${character.name} · ${describeCharacter(character)} · Base Lv ${character.level ?? 1} · Job Lv ${character.jobLevel ?? 1}`;
+      details.appendChild(heading);
+      const equipped = describeEquipment(character, inventory);
+      const itemList = document.createElement("ul");
+      for (const text of equipped.length ? equipped : [
+        translate("Sin equipo puesto", "No equipment worn", "未穿戴裝備", "Sem equipamento equipado", "装備なし"),
+      ]) {
+        const item = document.createElement("li");
+        item.textContent = text;
+        itemList.appendChild(item);
       }
-      body.appendChild(entries);
-      return;
+      details.appendChild(itemList);
+      entries.appendChild(details);
     }
-
-    if (characters.length) {
-      const list = document.createElement("ul");
-      for (const character of sorted) {
-        const row = document.createElement("li");
-        row.textContent = `${character.name} · ${describeCharacter(character)} · Lv ${character.level ?? 1}`;
-        list.appendChild(row);
-      }
-      body.appendChild(list);
-    }
+    body.appendChild(entries);
+    if (exporting) return;
     const note = document.createElement("p");
     note.textContent = translate(
       "Se descargará una copia y después se reemplazará la partida de este navegador.",

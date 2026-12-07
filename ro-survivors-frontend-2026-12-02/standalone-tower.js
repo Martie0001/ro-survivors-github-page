@@ -6,6 +6,19 @@ export const STANDALONE_TOWER_MAX_REPLAY_TICKS = 2_000_000;
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const amount = (value) => Number.isSafeInteger(value) && value >= 0;
 
+// Read-only, all-time records from local character saves. The score and
+// highest floor are independent achievements, not a verified single run.
+export function standaloneTowerRecords(characters) {
+  return characters.filter(c => c && !c.dev && c.id !== "dev").map(c => {
+    const scores = [c.standaloneTower?.bestScore, c.endless?.bestScore].filter(amount);
+    return {
+      id: c.id, name: c.name, job: c.job === "bard" && c.look?.gender === "f" ? "dancer" : c.job,
+      score: Math.max(0, ...scores), floor: amount(c.endless?.best) ? c.endless.best : 0,
+    };
+  }).filter(row => row.score > 0 || row.floor > 0)
+    .sort((a, b) => b.score - a.score || b.floor - a.floor || String(a.id).localeCompare(String(b.id)));
+}
+
 export class StandaloneTowerError extends Error {
   constructor(code) {
     super(`Standalone tower: ${code}`);

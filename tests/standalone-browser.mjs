@@ -4,8 +4,9 @@ import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { STANDALONE_GEAR_IDS } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
+import { STANDALONE_GEAR_IDS, STANDALONE_CARD_IDS, ARENA_PRIZE_CARD } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
 import { verifyTalentGates } from "./talent-gates-browser.mjs";
+import { verifyPyramid } from "./pyramid-browser.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const results = new URL("../test-results/", import.meta.url);
@@ -27,14 +28,17 @@ const url = await new Promise((resolve, reject) => {
 // are never written into the shipped game or the user's browser profile.
 const hook = `
 window.__roTest={
- OI,II,BI,Aw,vg,yg,st,io,Yo,Pt,js,za,Wt,Ae,Zt,It,we,Gr,na,f_,PB,qB,QU,A3,
+ OI,II,BI,Aw,vg,yg,K5,st,io,Yo,Pt,js,za,Wt,Ae,Zt,It,we,Gr,na,f_,PB,qB,QU,A3,Xe,
  Rw,ao,ob,Rk,ub,Lh,ig,kn,X5,Ta,Cn,Qs,ox,I1,e3,sC,MI,Bc,ww,D5,b9,g9,$h,ug,Rc,Lv,
- achievements:aC,saveAchievements:ad,closeStylist:t3,
+ Ao,Lo,W5,Ym,hl,We,R3,Tw,zu,qE,bb,Wi,
+ refineStandaloneGear,openSmith:WU,openShop:KU,Kd,ic,pb,au,Ut,
+ achievements:aC,saveAchievements:ad,achievementState:wa,openChronicle:RG,perkPoints:()=>kb(wa()),perkUses:_I,openPetKeeper:f9,closeStylist:t3,
  talentTreeHtml:FA,talentTooltip:zf,
  showArmorer:VU,openCollection,collectionAdapters,createStandaloneCollectionStore,
- saveLocalJewelSocket,app:Es,scene:()=>re,getWorld:()=>W,close:cl,start:Zi,An,normalizeDifficulty:Sn,
- settle:Pc,hideGameover:()=>ve('gameover'),
- hideSplash:()=>Gt.hide(),showOptions:Df,
+ openFestival:()=>x9(localFestivalControls,()=>{}),festivalInfo:localFestivalControls.info,festivalDefs:()=>({balls:Fc,frags:vi,incense:ku,cost:$b.incense,cosmetics:Xl.map(dx),cards:oR}),festivalOwned:()=>[...Jv()],festivalSlot:id=>_a[id].slot,festivalWorn:id=>og(id),festivalOdds:()=>({normal:pt.louyang.rare.chance,boost:$b.incenseChance}),festivalLight:uT,useLocalFestivalIncense,openCharacter:LG,
+ saveLocalJewelSocket,jewelRecipeTable,nativeJewelRecipes:()=>Gr,Vu,pg,Eh,tx,app:Es,scene:()=>re,getWorld:()=>W,close:cl,start:Zi,An,normalizeDifficulty:Sn,
+ settle:Pc,hideGameover:()=>ve('gameover'),arenaPrize:eB,openMailbox:C9,openPresets:k9,presetSnapshot:v9,
+ hideSplash:()=>Gt.hide(),showOptions:Df,openWiki:i3,showStages:EG,stageEntries:()=>We.map((s,i)=>({id:s.id,i,map:!!s.map,season:!!s.season})),saveStandaloneStash,
  make(job,id='browser-test',gender='m'){
   const c={...OI(job),id,name:'測試角色',slot:0,job,look:{gender,hair:1,hairColor:0,cloth:0},
    record:II(),createdAt:Date.now(),level:60,jobLevel:50};
@@ -64,7 +68,16 @@ try {
   assert.equal(main.split(petRoll).length-1,1);
   // Deterministically exercise both RNG outcomes without changing production
   // randomness or writing any test controls into the shipped bundle.
-  const instrumented=main.replace(petRoll,"(window.__roPetDropRoll??ge())<un(!!e.def.boss)*c");
+  const gearRoll="ge()<ry(gear.id,gear.rate,f)*i";
+  assert.equal(main.split(gearRoll).length-1,1);
+  let instrumented=main.replace(petRoll,"(window.__roPetDropRoll??ge())<un(!!e.def.boss)*c")
+    .replace(gearRoll,"(window.__roGearDropRoll??ge())<ry(gear.id,gear.rate,f)*i");
+  const festivalStart=instrumented.indexOf("function openLocalFestivalBalls("),festivalEnd=instrumented.indexOf("function craftLocalFestivalIncense(",festivalStart);
+  assert.ok(festivalStart>=0&&festivalEnd>festivalStart);
+  instrumented=instrumented.slice(0,festivalStart)+instrumented.slice(festivalStart,festivalEnd).replaceAll("Math.random()","(window.__roFestivalRolls?.shift()??Math.random())")+instrumented.slice(festivalEnd);
+  const rareRoll="Math.random()<(incense?$b.incenseChance:m.rare.chance)";
+  assert.equal(instrumented.split(rareRoll).length-1,1);
+  instrumented=instrumented.replace(rareRoll,"(window.__roRareRoll??Math.random())<(incense?$b.incenseChance:m.rare.chance)");
   await page.route("**/build/main-B5fPZH1M.js", route => route.fulfill({ contentType: "text/javascript", body: instrumented + hook }));
   const ready = async () => {
     await page.waitForFunction(() => window.__roTest && !document.querySelector("#sp-play").disabled, undefined, { timeout: 120000 });
@@ -78,6 +91,747 @@ try {
     throw error;
   }
 
+  if (process.argv.includes("--jewel-recipes-only")) {
+    const integrated=await page.evaluate(async()=>{
+      const t=window.__roTest, table=t.jewelRecipeTable(), native=t.nativeJewelRecipes();
+      const extensions=Object.entries(table).filter(([job])=>!Object.hasOwn(native,job));
+      const records=[],seen=new Set();
+      const compare=(got,want,why)=>{if(Math.abs(got-want)>1e-9)throw Error(why+": "+got+" != "+want)};
+      for(const [job,group] of Object.entries(native))if(table[job]!==group)throw Error("Original recipes replaced");
+      t.saveStandaloneStash({...t.Pt(),kafra:1000000,dust:100000});
+      for(const [job,group] of extensions){
+        const c=t.make(job,"jewel-hero");
+        const gear=[2104,2614].map(id=>({...t.Lh(id,t.ig(id,0)),tier:3,quality:0,affixes:[]}));
+        t.saveStandaloneStash({...t.Pt(),inventory:[...t.Pt().inventory,...gear]});
+        const equipped=t.st(c.id);
+        for(const item of gear)t.X5(equipped,item.uid);
+        t.io(equipped);
+        const rows=[];
+        for(const [id,recipe] of Object.entries(group)){
+          if(seen.has(id))throw Error("Duplicate skill "+id);seen.add(id);
+          const aspects=t.we[id].create().aspects();
+          const recipes=[...(recipe.dmg?[["r."+id,"dmg",gear[0]]]:[]),...recipe.utils.map(util=>["y."+id+"."+util,util==="haste"?"cd":util,gear[1]])];
+          for(const [spec,aspect,item] of recipes){
+            if(!aspects.includes(aspect))throw Error("Unsupported aspect "+spec);
+            const before=t.Pt(),base=t.yg(t.st(c.id)).mods[id]?.[aspect]??0;
+            const key=await t.PB(spec),jewel=t.na(key),after=t.Pt();
+            if(!jewel||t.Vu(id)?.job!==job||after.kafra!==before.kafra-1000||after.dust!==before.dust-100||after.jewels[key]!==1)throw Error("Incorrect craft "+spec);
+            t.saveLocalJewelSocket(c.id,item.uid,0,key);
+            const mod=t.yg(t.st(c.id)).mods[id]?.[aspect]??0;
+            compare(mod-base,t.pg(jewel,t.Eh(item.itemId)),spec);
+            t.saveLocalJewelSocket(c.id,item.uid,0,null);
+            compare(t.yg(t.st(c.id)).mods[id]?.[aspect]??0,base,"Removal "+spec);
+            if(t.Pt().jewels?.[key])throw Error("Removed jewel returned to inventory");
+            rows.push(spec);
+          }
+        }
+        records.push({job,skills:Object.keys(group).length,recipes:rows.length,damage:rows.filter(x=>x.startsWith("r.")).length,utility:rows.filter(x=>x.startsWith("y.")).length});
+      }
+      const nativeBefore=JSON.stringify(native);
+      const old=t.setMode(()=>false);
+      try{
+        if(t.na("r.brandish_spear.0")||!t.na("r.bash.0")||JSON.stringify(t.jewelRecipeTable())!==nativeBefore)throw Error("Online recipe isolation");
+      }finally{t.setMode(old)}
+      const c=t.make("knight","jewel-ui");
+      t.QU(c.id,()=>{});
+      return {records,skills:seen.size,recipes:records.reduce((sum,row)=>sum+row.recipes,0)};
+    });
+    assert.equal(integrated.records.length,17);
+    assert.equal(integrated.skills,100);
+    await page.locator('#jw-tabs [data-tab="craft"]').click();
+    await page.locator('#jw-content [data-col="r"]').click();
+    assert.equal(await page.locator('#jw-content [data-jewel-job="swordsman"]').count(),1);
+    await page.locator('#jw-content [data-jewel-job="knight"]').click();
+    await page.locator('#jw-content [data-what="brandish_spear"]').click();
+    await page.locator('#jw-go').click();
+    await page.locator('#jw-content .jw-got').waitFor({state:"visible"});
+    const crafted=await page.evaluate(()=>Object.keys(window.__roTest.Pt().jewels??{}).find(key=>key.startsWith("r.brandish_spear.")));
+    assert.ok(crafted);
+    await page.locator('#jw-content [data-jewel-job="swordsman"]').click();
+    assert.equal(await page.locator('#jw-content [data-what="bash"]').count(),1);
+    assert.deepEqual(errors,[]);
+    report.jewelRecipes={...integrated,crafted,pageErrors:errors};
+    await writeFile(new URL("standalone-jewel-recipes-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: extended skill jewel transactions, actual loadout modifiers, removal, mode isolation and NPC UI.",JSON.stringify(report.jewelRecipes));
+    await context.close();
+  } else if (process.argv.includes("--waghnak-jewel-save-only")) {
+    const initial=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("taekwon","waghnak-test");
+      t.saveStandaloneStash({...t.Pt(),kafra:100000,dust:1000});
+      const store=t.createStandaloneCollectionStore(t.collectionAdapters);
+      const offer=store.catalog(c.id).gear.find(row=>row.id===1801);
+      if(!offer||t.Ae[1801].wtype)throw Error("Native Waghnak unavailable or altered");
+      const base=t.K5(t.st(c.id));
+      t.showArmorer(c.id);
+      return {id:c.id,price:offer.price,before:t.Pt().kafra,damage:base.damageMult,crit:base.critChance};
+    });
+    await page.locator("[data-standalone-collection]").click();
+    await page.locator("[data-sc-search]").fill("1801");
+    const purchase=page.locator('[data-sc-buy="1801"]');
+    assert.equal(await purchase.count(),1);
+    assert.match(await purchase.locator("xpath=../..").innerText(),/Unarmed appearance|徒手|sin arma|素手|sem arma/);
+    await purchase.click();
+    const equipped=await page.evaluate(async initial=>{
+      const t=window.__roTest,c=t.st(initial.id),stash=t.Pt(),item=stash.inventory.find(row=>row.itemId===1801);
+      if(!item||stash.kafra!==initial.before-initial.price)throw Error("Waghnak purchase");
+      t.X5(c,item.uid);t.io(c);
+      const current=t.st(c.id),stats=t.K5(current),look=t.Qs(current);
+      if(current.equipped.weapon!==item.uid||t.yg(current).weapon?.itemId!==1801||look.weapon!==undefined)throw Error("Waghnak equip or appearance fallback");
+      if(Math.abs(stats.damageMult-initial.damage-.07)>1e-9||Math.abs(stats.critChance-initial.crit-.03)>1e-9)throw Error("Native Waghnak bonuses");
+      await t.Ta(t.Cn(current),current.look,look);
+      const other=t.make("swordsman","waghnak-other");
+      if(t.createStandaloneCollectionStore(t.collectionAdapters).catalog(other.id).gear.some(row=>row.id===1801))throw Error("Waghnak leaked to another class");
+      const gear=[2104,2614].map(id=>({...t.Lh(id,t.ig(id,0)),tier:3,quality:0,affixes:[]}));
+      t.saveStandaloneStash({...t.Pt(),inventory:[...t.Pt().inventory,...gear]});
+      const character=t.st(c.id);
+      for(const row of gear)t.X5(character,row.uid);
+      t.io(character);
+      const red=await t.PB("r.tornado_kick"),yellow=await t.PB("y.tornado_kick.haste");
+      t.saveLocalJewelSocket(c.id,gear[0].uid,0,red);
+      t.saveLocalJewelSocket(c.id,gear[1].uid,0,yellow);
+      const ready=t.st(c.id),mods=t.yg(ready).mods.tornado_kick;
+      if(Math.abs(mods.dmg-t.pg(t.na(red)))>1e-9||Math.abs(mods.cd-t.pg(t.na(yellow)))>1e-9)throw Error("Saved jewel modifiers");
+      return {uid:item.uid,gear:gear.map(x=>x.uid),red,yellow,damage:stats.damageMult-initial.damage,crit:stats.critChance-initial.crit,mods:{dmg:mods.dmg,cd:mods.cd},base:t.kn(item)};
+    },initial);
+    await page.reload({waitUntil:"domcontentloaded"});
+    await ready();
+    const restored=await page.evaluate(async ({initial,equipped})=>{
+      const t=window.__roTest,c=t.st(initial.id),mods=t.yg(c).mods.tornado_kick;
+      if(c.equipped.weapon!==equipped.uid||Math.abs(mods.dmg-equipped.mods.dmg)>1e-9||Math.abs(mods.cd-equipped.mods.cd)>1e-9)throw Error("Jewel or weapon did not survive reload");
+      try{
+        t.close();await t.start(c,undefined,{...t.An,bank:1},"prontera");
+        const world=t.getWorld();await world.world3d.whenReady();
+        if(world.loadout.weapon?.itemId!==1801)throw Error("Combat weapon: "+JSON.stringify(world.loadout.weapon));
+        if(!world.weapons.some(skill=>skill.id==="tornado_kick"))world.addWeapon("tornado_kick");
+        const skill=world.weapons.find(skill=>skill.id==="tornado_kick"),actual=skill.mod(world);
+        const loaded=world.loadout.mods.tornado_kick;
+        if(Math.abs(loaded.dmg-equipped.mods.dmg)>1e-9||Math.abs(loaded.cd-equipped.mods.cd)>1e-9)throw Error("Combat loadout jewel modifiers");
+        let base;
+        try{world.loadout.mods.tornado_kick={...loaded,dmg:0,cd:0};base=skill.mod(world);}finally{world.loadout.mods.tornado_kick=loaded;}
+        if(!(actual.dmg>base.dmg)||!(actual.cd>base.cd))throw Error("Jewels did not affect actual combat modifiers: "+JSON.stringify({actual,base}));
+        const enemy=world.spawnEnemy("poring",1,false,{x:world.player.x+40,y:world.player.y+20});
+        if(!enemy)throw Error("Combat target missing");
+        const hp=enemy.hp=enemy.maxHp=1e9;
+        world.god=true;world.freeCast("tornado_kick");
+        for(let tick=0;tick<40;tick++){world.state="playing";world.tick(.05);}
+        if(!(enemy.hp<hp))throw Error("Tornado Kick did not damage target");
+        return {weapon:world.loadout.weapon.itemId,damage:hp-enemy.hp,mods:{dmg:actual.dmg,cd:actual.cd}};
+      }finally{t.close()}
+    },{initial,equipped});
+    assert.deepEqual(errors,[]);
+    report.waghnak={initial,equipped,restored,pageErrors:errors};
+    await writeFile(new URL("standalone-waghnak-jewel-save-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: Waghnak purchase, native stats, unarmed appearance, class restriction, new jewels reload and combat.",JSON.stringify(report.waghnak));
+    await context.close();
+  } else if (process.argv.includes("--pyramid-only")) {
+    report.pyramid=await verifyPyramid(page);
+    assert.deepEqual(errors,[]);
+    report.pageErrors=errors;
+    await writeFile(new URL("standalone-pyramid-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: native Pyramid stage, waves, bosses, save/resume, rewards.",JSON.stringify(report.pyramid.ending));
+    await context.close();
+  } else if (process.argv.includes("--festival-stage-chronicle-only")) {
+    // Use genuine stage and NPC handlers with seeded local progress and a scoped RNG.
+    const points=await page.evaluate(()=>{
+      const t=window.__roTest;t.make("swordsman","chronicle-test");
+      t.saveAchievements({...t.achievementState(),totalKills:100000,runs:1000,wins:1000});
+      t.openChronicle(()=>{});
+      return t.perkPoints();
+    });
+    assert.ok(points>=3);
+    await page.locator('#chronicle [data-chr="perks"]').click();
+    const upgrade=page.locator('#chr-perks [data-perk="reroll"]');
+    await page.evaluate(()=>{
+      const set=Storage.prototype.setItem;
+      window.__restoreAchievementStorage=()=>{Storage.prototype.setItem=set};
+      Storage.prototype.setItem=function(key,value){
+        if(key==="ro-survivors.achievements.v1")throw new DOMException("test quota","QuotaExceededError");
+        return set.call(this,key,value);
+      };
+    });
+    try{
+      await upgrade.click();
+      assert.equal(await page.locator("#chr-perks .err").count(),1);
+      assert.equal(await page.evaluate(()=>window.__roTest.perkUses().reroll),0);
+      assert.equal(await page.evaluate(()=>window.__roTest.perkPoints()),points);
+    }finally{await page.evaluate(()=>window.__restoreAchievementStorage())}
+    await upgrade.click();
+    assert.equal(await page.evaluate(()=>window.__roTest.perkUses().reroll),1);
+    assert.equal(await page.evaluate(()=>window.__roTest.perkPoints()),points-3);
+    await page.locator("#chr-close").click();
+    report.chronicle={initialPoints:points,remainingPoints:points-3,reroll:1};
+    const stage=await page.evaluate(async()=>{
+      const t=window.__roTest,c=t.st("chronicle-test"),defs=t.festivalDefs(),odds=t.festivalOdds();
+      if(!(odds.boost>odds.normal))throw Error("Festival odds do not differ");
+      t.saveStandaloneStash({...t.Pt(),materials:{...t.Pt().materials,[defs.incense]:1}});
+      t.festivalLight(true);window.__roRareRoll=(odds.normal+odds.boost)/2;
+      const set=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(key,value){
+        if(key==="ro-survivors.account.v1")throw new DOMException("test quota","QuotaExceededError");
+        return set.call(this,key,value);
+      };
+      let failed;
+      try{
+        t.close();await t.start(c,undefined,{...t.An,bank:1},"louyang");
+        const w=t.getWorld();
+        failed={rare:w.rareId??null,incense:t.Pt().materials[defs.incense],note:w.incenseNote,toast:document.getElementById("toasts").textContent};
+      }finally{Storage.prototype.setItem=set}
+      t.close();await t.start(t.st(c.id),undefined,{...t.An,bank:1},"louyang");
+      const w=t.getWorld();
+      const success={rare:w.rareId??null,incense:t.Pt().materials[defs.incense],note:w.incenseNote,reroll:w.perksLeft.reroll};
+      return {odds,failed,success,expectedRare:t.stage("louyang").rare.id};
+    });
+    assert.equal(stage.failed.rare,null);
+    assert.equal(stage.failed.incense,1);
+    assert.equal(stage.failed.note,null);
+    assert.match(stage.failed.toast,/燃香存檔失敗|Incense could not be consumed|No se pudo gastar/);
+    assert.equal(stage.success.rare,stage.expectedRare);
+    assert.equal(stage.success.incense,0);
+    assert.equal(stage.success.note,"測試角色");
+    assert.equal(stage.success.reroll,1);
+    assert.deepEqual(errors,[]);
+    report.festivalStage={...stage,pageErrors:errors};
+    await writeFile(new URL("standalone-festival-stage-chronicle-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: chronicle upgrade and failed/successful festival stage incense.",JSON.stringify(report));
+    await context.close();
+  } else if (process.argv.includes("--festival-only")) {
+    const defs=await page.evaluate(()=>{
+      const t=window.__roTest,defs=t.festivalDefs();
+      t.make("swordsman","festival-test");
+      t.saveStandaloneStash({...t.Pt(),materials:{[defs.balls[0]]:4,[defs.frags[0]]:defs.cost[0], [defs.incense]:0}});
+      t.openFestival();
+      return defs;
+    });
+    const open=page.locator('#fe-gacha [data-open="0"][data-n="1"]');
+    await open.waitFor({state:"visible"});
+    const fail=()=>page.evaluate(()=>{
+      const set=Storage.prototype.setItem;
+      window.__restoreFestivalStorage=()=>{Storage.prototype.setItem=set};
+      Storage.prototype.setItem=function(key,value){
+        if(key==="ro-survivors.account.v1")throw new DOMException("test quota","QuotaExceededError");
+        return set.call(this,key,value);
+      };
+    });
+    const restore=()=>page.evaluate(()=>window.__restoreFestivalStorage());
+    const info=()=>page.evaluate(()=>window.__roTest.festivalInfo());
+    const roll=async(values,selector)=>{
+      await page.evaluate(v=>window.__roFestivalRolls=v,values);
+      await open.click();
+      await page.locator(selector).waitFor({state:"visible"});
+      await page.waitForFunction(()=>!document.querySelector('#fe-gacha [data-open="0"][data-n="1"]').disabled);
+    };
+    await fail();
+    try{
+      await roll([.5,0],"#fe-gacha .err");
+      assert.equal((await info()).balls[0],4);
+    }finally{await restore()}
+    await roll([.5,0],"#fe-reveal .fe-slot.new");
+    assert.equal((await info()).balls[0],3);
+    assert.ok((await page.evaluate(()=>window.__roTest.festivalOwned())).includes(defs.cosmetics[0][0]));
+    await roll([.5,0],"#fe-reveal .fe-slot.dup");
+    assert.equal((await info()).frags[0],defs.cost[0]+1);
+    await roll([0,0],"#fe-reveal .fe-slot.card");
+    assert.equal(await page.evaluate(id=>window.__roTest.Pt().cards[id],defs.cards[0][0]),1);
+    assert.equal((await info()).balls[0],1);
+    // Desktop reveal is intentionally pointer-events:none; tabs remain accessible.
+    await page.locator('#festival [data-fe="col"]').click();
+    assert.equal(await page.locator('#fe-col [data-cos="'+defs.cosmetics[0][0]+'"].own').count(),1);
+    await page.locator('#festival [data-fe="inc"]').click();
+    const craft=page.locator('#fe-inc .fe-frag-btn[data-craft="0"][data-n="1"]');
+    await fail();
+    try{
+      await craft.click();
+      await page.locator("#fe-inc .err").waitFor({state:"visible"});
+      assert.equal((await info()).frags[0],defs.cost[0]+1);
+      assert.equal((await info()).incense,0);
+    }finally{await restore()}
+    await craft.click();
+    await page.waitForFunction(()=>document.querySelector("#festival-inc-cb")&&!document.querySelector("#festival-inc-cb").disabled);
+    assert.equal((await info()).frags[0],1);
+    assert.equal((await info()).incense,1);
+    await page.locator("#festival-inc-cb").check();
+    await fail();
+    try{
+      assert.equal(await page.evaluate(()=>window.__roTest.useLocalFestivalIncense()),false);
+      assert.equal((await info()).incense,1);
+    }finally{await restore()}
+    assert.equal(await page.evaluate(()=>window.__roTest.useLocalFestivalIncense()),true);
+    assert.equal((await info()).incense,0);
+    await page.locator("#festival-close").click();
+    const cosmetic=defs.cosmetics[0][0];
+    const slot=await page.evaluate(id=>window.__roTest.festivalSlot(id),cosmetic);
+    await page.evaluate(()=>window.__roTest.openCharacter("festival-test",{onBack:()=>{}}));
+    await page.locator('#charpanel [data-tab="cos"]').click();
+    await page.locator('#cp-cos-filters [data-s="'+slot+'"]').click();
+    await page.locator('#cp-cos [data-cos="'+cosmetic+'"]').click();
+    await page.locator('#cp-cos-detail [data-cos-use]').click();
+    assert.equal(await page.evaluate(s=>window.__roTest.festivalWorn("festival-test")[s],slot),cosmetic);
+    await page.locator("#cp-back").click();
+    await page.evaluate(()=>document.getElementById("charselect").classList.remove("hidden"));
+    await page.locator("#save-export").click();
+    const download=page.waitForEvent("download");
+    await page.locator("#npc-options button").last().click();
+    const bytes=await readFile(await (await download).path());
+    const exported=JSON.parse(bytes);
+    assert.deepEqual(exported.data["ro-survivors.account.v1"].standaloneFestivalCosmetics,[defs.cosmetics[0][0]]);
+    await page.evaluate(()=>{const t=window.__roTest;t.saveStandaloneStash({...t.Pt(),standaloneFestivalCosmetics:[],materials:{},cards:{}})});
+    await page.locator("#save-import-file").setInputFiles({name:"festival-roundtrip.json",mimeType:"application/json",buffer:bytes});
+    await page.locator(".save-preview-overview").waitFor({state:"visible"});
+    const backup=page.waitForEvent("download");
+    await page.locator("#npc-options button").last().click();
+    assert.deepEqual(JSON.parse(await readFile(await (await backup).path())).data["ro-survivors.account.v1"].standaloneFestivalCosmetics,[]);
+    await page.reload({waitUntil:"domcontentloaded"});
+    await ready();
+    report.festival=await page.evaluate(()=>{const t=window.__roTest;return {owned:t.festivalOwned(),materials:t.Pt().materials,cards:t.Pt().cards}});
+    assert.ok(report.festival.owned.includes(defs.cosmetics[0][0]));
+    assert.equal(await page.evaluate(s=>window.__roTest.festivalWorn("festival-test")[s],slot),cosmetic);
+    assert.equal(report.festival.materials[defs.balls[0]],1);
+    assert.equal(report.festival.materials[defs.frags[0]],1);
+    assert.equal(report.festival.cards[defs.cards[0][0]],1);
+    assert.deepEqual(errors,[]);
+    report.festival.pageErrors=errors;
+    await writeFile(new URL("standalone-festival-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: festival NPC rewards, crafting, quota failures, incense consumption and save roundtrip.",JSON.stringify(report.festival));
+    await context.close();
+  } else if (process.argv.includes("--pet-npc-only")) {
+    // Seed only an isolated browser profile; all purchases/evolution use shipped NPC handlers.
+    await page.evaluate(()=>{
+      const t=window.__roTest;
+      t.make("swordsman","pet-npc-test");
+      t.ww({pets:{poring:{intimacy:910,at:1}}});
+      t.saveStandaloneStash({...t.Pt(),kafra:500});
+      const progress=t.achievementState();
+      t.saveAchievements({...progress,kills:{...progress.kills,mastering:4}});
+      t.openPetKeeper(()=>{});
+    });
+    const accessory=page.locator('[data-acc="poring"]');
+    await accessory.waitFor({state:"visible"});
+    // Test a real storage exception in the isolated browser, never in user storage.
+    await page.evaluate(()=>{
+      const set=Storage.prototype.setItem;
+      window.__restorePetStorage=()=>{Storage.prototype.setItem=set};
+      Storage.prototype.setItem=function(key,value){
+        if(key==="ro-survivors.account.v1")throw new DOMException("test quota","QuotaExceededError");
+        return set.call(this,key,value);
+      };
+    });
+    try{
+      await accessory.click();
+      assert.equal(await page.locator("#pk-note .err").count(),1);
+      assert.deepEqual(await page.evaluate(()=>{const t=window.__roTest;return [t.Pt().kafra,!!t.Bc().pets.poring.acc]}),[500,false]);
+    }finally{await page.evaluate(()=>window.__restorePetStorage())}
+    await accessory.click();
+    assert.deepEqual(await page.evaluate(()=>{const t=window.__roTest;return [t.Pt().kafra,t.Pt().standalonePetAccessories,!!t.Bc().pets.poring.acc]}),[300,["poring"],true]);
+    assert.equal(await accessory.count(),0);
+    await page.locator('#petkeeper [data-pk="evo"]').click();
+    const evolution=page.locator('[data-evo="mastering"]');
+    assert.equal(await evolution.isDisabled(),true);
+    await page.evaluate(()=>{
+      const t=window.__roTest,p=t.achievementState();
+      t.saveAchievements({...p,kills:{...p.kills,mastering:5}});
+    });
+    await page.locator('#petkeeper [data-pk="acc"]').click();
+    await page.locator('#petkeeper [data-pk="evo"]').click();
+    await page.evaluate(()=>{
+      const set=Storage.prototype.setItem;
+      window.__restorePetStorage=()=>{Storage.prototype.setItem=set};
+      Storage.prototype.setItem=function(key,value){
+        if(key==="ro-survivors.pets.v1")throw new DOMException("test quota","QuotaExceededError");
+        return set.call(this,key,value);
+      };
+    });
+    try{
+      await evolution.click();
+      assert.equal(await page.locator("#pk-note .err").count(),1);
+      assert.equal(await page.evaluate(()=>!!window.__roTest.Bc().pets.mastering),false);
+    }finally{await page.evaluate(()=>window.__restorePetStorage())}
+    await evolution.click();
+    assert.deepEqual(await page.evaluate(()=>{const t=window.__roTest;return [t.Bc().pets.poring.intimacy,t.Bc().pets.mastering.intimacy]}),[910,250]);
+    await page.locator("#pk-close").click();
+    await page.evaluate(()=>{
+      const t=window.__roTest;
+      t.saveStandaloneStash({...t.Pt(),kafra:350});
+      document.getElementById("charselect").classList.remove("hidden");
+    });
+    await page.locator("#save-export").click();
+    const download=page.waitForEvent("download");
+    await page.locator("#npc-options button").last().click();
+    const bytes=await readFile(await (await download).path());
+    const exported=JSON.parse(bytes);
+    assert.deepEqual(exported.data["ro-survivors.account.v1"].standalonePetAccessories,["poring"]);
+    assert.equal(exported.data["ro-survivors.account.v1"].kafra,350);
+    assert.equal(exported.data["ro-survivors.pets.v1"].pets.mastering.intimacy,250);
+    await page.evaluate(()=>{
+      const t=window.__roTest;
+      t.saveStandaloneStash({...t.Pt(),kafra:5,standalonePetAccessories:[]});
+      t.ww({pets:{}});
+    });
+    await page.locator("#save-import-file").setInputFiles({name:"pet-roundtrip.json",mimeType:"application/json",buffer:bytes});
+    await page.locator(".save-preview-overview").waitFor({state:"visible"});
+    const backup=page.waitForEvent("download");
+    await page.locator("#npc-options button").last().click();
+    assert.equal(JSON.parse(await readFile(await (await backup).path())).data["ro-survivors.account.v1"].kafra,5);
+    await page.reload({waitUntil:"domcontentloaded"});
+    await ready();
+    report.petNpc=await page.evaluate(()=>{
+      const t=window.__roTest;
+      return {kafra:t.Pt().kafra,accessories:t.Pt().standalonePetAccessories,poring:t.Bc().pets.poring,mastering:t.Bc().pets.mastering};
+    });
+    assert.equal(report.petNpc.kafra,350);
+    assert.deepEqual(report.petNpc.accessories,["poring"]);
+    assert.equal(report.petNpc.poring.acc,true);
+    assert.equal(report.petNpc.mastering.intimacy,250);
+    assert.deepEqual(errors,[]);
+    report.petNpc.pageErrors=errors;
+    await writeFile(new URL("standalone-pet-npc-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: pet NPC purchase/evolution, quota failures, export/import and restart.",JSON.stringify(report.petNpc));
+    await context.close();
+  } else if (process.argv.includes("--smith-only")) {
+    const setup=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("swordsman","smith-test");
+      const items=[0,4,0].map(refine=>({...t.Lh(2311,t.ig(2311,4)),quality:4,tier:3,affixes:[],refine}));
+      items[1].cards[0]=4001;items[1].jewels=["g.str.0"];
+      const initial=t.Pt();
+      t.saveStandaloneStash({...initial,kafra:1000,materials:{1011:1},inventory:[...initial.inventory,...items]});
+      t.openShop(()=>{},c.id);
+      return {id:c.id,uids:items.map(item=>item.uid)};
+    });
+    await page.locator('[data-shop="buy"]').click();
+    await page.locator('[data-ore="1010"][data-n="10"]').click();
+    assert.deepEqual(await page.evaluate(()=>{const a=window.__roTest.Pt();return [a.kafra,a.materials[1010]]}),[850,10]);
+    await page.locator("#shop-close").click();
+    await page.evaluate(id=>window.__roTest.openSmith(id,()=>{}),setup.id);
+    await page.locator(`#smith-list [data-uid="${setup.uids[0]}"]`).click();
+    await page.locator("#smith-go").click();
+    const success=await page.evaluate(uid=>{const a=window.__roTest.Pt();return [a.inventory.find(i=>i.uid===uid).refine,a.materials[1010]]},setup.uids[0]);
+    assert.deepEqual(success,[1,9]);
+    await page.locator("#smith-close").click();
+    const outcome=await page.evaluate(({id,uids})=>{
+      const t=window.__roTest;
+      const c=t.st(id);t.X5(c,uids[1]);t.io(c);
+      const before=t.Pt(),originalRandom=Math.random;
+      let stale=false,failedWrite=false;
+      try{t.refineStandaloneGear(id,uids[0],0)}catch{stale=true}
+      if(!stale||JSON.stringify(t.Pt())!==JSON.stringify(before))throw Error("Stale refinement mutated account");
+      // The browser storage failure is injected only in this isolated test.
+      const set=Storage.prototype.setItem;
+      try {
+        Storage.prototype.setItem=function(key,value){if(key==="ro-survivors.account.v1")throw new DOMException("test quota","QuotaExceededError");return set.call(this,key,value)};
+        try{t.refineStandaloneGear(id,uids[0],1)}catch{failedWrite=true}
+      }finally{Storage.prototype.setItem=set}
+      if(!failedWrite||JSON.stringify(t.Pt())!==JSON.stringify(before))throw Error("Storage failure did not preserve item and ore");
+      let result;
+      try{Math.random=()=>.999999;result=t.refineStandaloneGear(id,uids[1],4)}finally{Math.random=originalRandom}
+      const after=t.Pt(),character=t.st(id);
+      if(result||after.inventory.some(i=>i.uid===uids[1])||after.materials[1011]||Object.values(character.equipped).includes(uids[1]))throw Error("Failed refine did not destroy item and consume correct ore");
+      if(JSON.stringify(after.cards)!==JSON.stringify(before.cards)||JSON.stringify(after.jewels)!==JSON.stringify(before.jewels))throw Error("Failed refine returned destroyed sockets");
+      t.openShop(()=>{},id);
+      return {staleRejected:stale,failedWritePreserved:failedWrite,destroyed:true,soldPrice:t.Kd(after.inventory.find(i=>i.uid===uids[2])),wallet:after.kafra};
+    },setup);
+    await page.locator(`#shop-items [data-uid="${setup.uids[2]}"]`).click();
+    await page.locator("#shop-sell-btn").click();
+    await page.locator("#npc-options button").last().click();
+    const sold=await page.evaluate(uid=>{const a=window.__roTest.Pt();return {exists:a.inventory.some(i=>i.uid===uid),wallet:a.kafra}},setup.uids[2]);
+    assert.equal(sold.exists,false);assert.equal(sold.wallet,outcome.wallet+outcome.soldPrice);
+    await page.locator("#shop-close").click();
+    assert.deepEqual(errors,[]);
+    report.smith={success, ...outcome,sold,pageErrors:errors};
+    await writeFile(new URL("standalone-smith-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: ore shop, original refinement, failed-write preservation, destruction and item sale.",JSON.stringify(report.smith));
+    await context.close();
+  } else if (process.argv.includes("--growth-only")) {
+    const id="growth-thief";
+    await page.evaluate(id=>{
+      const t=window.__roTest,c=t.make("thief",id);
+      t.saveStandaloneStash({...t.Pt(),kafra:1000});
+      t.showArmorer(c.id);
+    },id);
+    await page.locator('[data-weapon="1701"]').click();
+    await page.locator('#npc-options button').last().click();
+    report.growth=await page.evaluate(id=>{
+      const t=window.__roTest,c=t.st(id);
+      const bow=c.inventory.find(i=>i.itemId===1701&&i.owner===id);
+      const dagger=c.inventory.find(i=>i.itemId===1201&&i.owner===id);
+      if(!bow||!dagger||!t.Ao(c,t.Ae[1701]))throw Error("Thief starter weapon route unavailable");
+      t.X5(c,bow.uid);t.io(c);
+      if(t.st(id).equipped.weapon!==bow.uid)throw Error("Thief cannot equip original bow");
+      if(!t.Aw(t.st(id),"assassin"))throw Error("Promotion failed");
+      const promoted=t.st(id);
+      if(promoted.job!=="assassin"||promoted.jobLevel!==1||promoted.equipped.weapon)throw Error("Disallowed bow survived promotion");
+      if(!promoted.inventory.some(i=>i.uid===bow.uid)||!promoted.inventory.some(i=>i.uid===dagger.uid))throw Error("Inventory lost after promotion");
+      t.X5(promoted,dagger.uid);t.io(promoted);
+      if(t.st(id).equipped.weapon!==dagger.uid)throw Error("Valid weapon cannot be re-equipped");
+      const castle=t.We.findIndex(x=>x.id==="prt_castle"),geffen=t.We.findIndex(x=>x.id==="geffen");
+      const actual=t.st(id),oldMvp=JSON.stringify(actual.mvpsDefeated??[]);
+      const history=t.Ym(actual,castle,0);
+      if(!history.cleared||!history.closed||!history.unlocked||!history.jobOk)throw Error("Completed castle displayed as locked");
+      const blocked=t.Ym(actual,geffen,t.We[geffen].gsMin-1);
+      const allowed=t.Ym(actual,geffen,t.We[geffen].gsMin);
+      if(blocked.unlocked||!allowed.unlocked||!allowed.mvpOk||JSON.stringify(actual.mvpsDefeated??[])!==oldMvp)throw Error("Legacy progression or gear score gate broken");
+      // A first job with the previous MVP still needs the original Job Lv 50.
+      const first={...actual,job:"thief",promotion:undefined,standalonePromotion:undefined,stagesCleared:[],mvpsDefeated:[t.We[castle-1].mvp.id],jobLevel:49};
+      if(t.Ym(first,castle,1000).unlocked||!t.Ym({...first,jobLevel:50},castle,1000).unlocked)throw Error("First-job castle requirement bypassed");
+      // Another character cannot benefit from owner-bound gear in imported saves.
+      const other=t.make("ninja","growth-ninja");
+      other.equipped.weapon=dagger.uid;other.equipped.armor=bow.uid;t.io(other);
+      const repaired=t.st(other.id);
+      if(repaired.equipped.weapon||repaired.equipped.armor||t.st(id).equipped.weapon!==dagger.uid)throw Error("Foreign owner or incorrect slot was retained");
+      const starterRoutes=[];
+      for(const job of ["ninja","gunslinger","taekwon"]){
+        const char=t.make(job,"growth-"+job);
+        const initial=t.zu[job]??[];
+        const actualIds=char.inventory.filter(i=>i.owner===char.id).map(i=>i.itemId);
+        if(!initial.every(i=>actualIds.includes(i)))throw Error("Missing starter equipment: "+job);
+        if(job!=="taekwon"&&t.bb(char))throw Error("Required starter weapon unavailable: "+job);
+        const rewards=t.R3(char,"sunken_story");
+        if(!rewards.length||!rewards.every(r=>t.Ae[r.id]&&t.Ao(char,t.Ae[r.id])))throw Error("Invalid story weapon: "+job);
+        const reward=rewards[0];
+        t.Tw(char,reward.id);
+        t.Rw(char,{time:0,level:1,kills:0,win:true,stage:"sunken_story",mvps:[t.stage("sunken_story").bosses.at(-1).id],loot:[reward],cards:[],eggs:[],baseExp:0,jobExp:0,killsBy:{},skipped:true});
+        const saved=t.st(char.id);
+        if(t.R3(saved,"sunken_story").length||!saved.inventory.some(i=>i.itemId===reward.id))throw Error("Story award missing or repeatable: "+job);
+        starterRoutes.push({job,starter:initial,reward:reward.id});
+      }
+      t.showStages(t.st(id),()=>{},{});
+      return {promotion:actual.job,jobLevel:actual.jobLevel,bowPreserved:true,daggerEquipped:true,castleClosed:true,geffenGearScore:t.We[geffen].gsMin,starterRoutes};
+    },id);
+    const castle=await page.evaluate(()=>window.__roTest.We.findIndex(x=>x.id==="prt_castle"));
+    await page.locator(`#stg-list [data-i="${castle}"]`).click();
+    assert.ok(await page.locator(`#stg-list [data-i="${castle}"].cleared`).count());
+    assert.equal(await page.locator("#stg-story").isDisabled(),true);
+    await page.locator("#stg-close").click();
+    assert.deepEqual(errors,[]);
+    await writeFile(new URL("standalone-growth-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: equipment and promotion continuity, castle history and extended job rewards.",JSON.stringify(report.growth));
+    await context.close();
+  } else if (process.argv.includes("--progress-only")) {
+    report.progress=await page.evaluate(async()=>{
+      const t=window.__roTest;
+      const c=t.make("swordsman","progress-test");
+      const result={time:10,level:3,kills:5,win:true,stage:"prontera",mvps:["mastering"],loot:[],cards:[],eggs:[],baseExp:0,jobExp:0,killsBy:{mastering:1,poring:4}};
+      const key="ro-survivors.achievements.v1";
+      // A new browser profile may already have initialized an empty achievement record.
+      for(const k of Object.keys(localStorage))if(k.includes(key))localStorage.removeItem(k);
+      t.Rw(c,result);
+      let a=t.achievements();
+      if(a.runs!==1||a.wins!==1||a.totalKills!==5||a.kills.mastering!==1||a.kills.poring!==4)throw Error("First settlement double counted: "+JSON.stringify(a));
+      t.Rw(t.st(c.id),result);
+      a=t.achievements();
+      if(a.runs!==2||a.wins!==2||a.totalKills!==10||a.kills.mastering!==2)throw Error("Second settlement miscounted: "+JSON.stringify(a));
+      const promoted=t.st(c.id);if(!t.Aw(promoted,"knight"))throw Error("Promotion failed");
+      t.Rw(t.st(c.id),{...result,win:false,mvps:[],kills:0,killsBy:{}});
+      a=t.achievements();
+      if(a.jobs.includes("knight")||!a.jobs.includes("swordsman")||a.maxJobLevel<50)throw Error("Promotion lost classic job progress");
+      const difficulty={...t.An,bank:1};
+      try{
+        t.close();await t.start(t.st(c.id),undefined,difficulty,"prontera");
+        let w=t.getWorld();await w.world3d.whenReady();
+        if(!w.localStageLoot)throw Error("Not a local stage");
+        const x=w.player.x+40,y=w.player.y+40;
+        for(const [kind,value] of [["gem_blue",2],["gem_yellow",8],["gem_red",25],["zeny",123],["meat",15],["magnet",0]])w.dropPickup(kind,x,y,value);
+        w.dropPickup("egg",x,y,0,9001,0);
+        w.dropPickup("gem_red",x,y,200);w.pickups.at(-1).dead=true;
+        const saved=w.snapshot(),kinds=["gem_blue","gem_yellow","gem_red","zeny","meat","magnet"];
+        const values=saved.pickups.filter(p=>kinds.includes(p.kind)).map(p=>[p.kind,p.value]);
+        if(values.length!==6||values.some(p=>p[1]===200))throw Error("Pickup snapshot incomplete: "+JSON.stringify(values));
+        t.close();await t.start(t.st(c.id),saved,difficulty,"prontera");
+        w=t.getWorld();await w.world3d.whenReady();
+        const restored=w.pickups.filter(p=>kinds.includes(p.kind)).map(p=>[p.kind,p.value]);
+        if(JSON.stringify(values)!==JSON.stringify(restored)||!w.noEgg.has("poring"))throw Error("Pickup restore mismatch: "+JSON.stringify(restored));
+        return {runs:a.runs,wins:a.wins,kills:a.totalKills,bossKills:a.kills.mastering,job:a.jobs,maxJobLevel:a.maxJobLevel,restoredPickups:restored,eggLock:true};
+      }finally{t.close();}
+    });
+    assert.deepEqual(errors,[]);
+    await writeFile(new URL("standalone-progress-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: run settlement, promotion history, six pickup types and egg lock.",JSON.stringify(report.progress));
+    await context.close();
+  } else if (process.argv.includes("--festival-collection-only")) {
+    const wanted=[1118,1209,1213,1352,1409,1461,1506,2227,2506,2623,2625,5167,13435];
+    const purchases=await page.evaluate(async wanted=>{
+      const t=window.__roTest,store=t.createStandaloneCollectionStore(t.collectionAdapters);
+      t.saveStandaloneStash({...t.Pt(),kafra:10000000});
+      const bought=[];
+      for(const job of ['swordsman','merchant','acolyte','thief']) {
+        const c=t.make(job,'festival-collection-test');
+        for(const offer of store.catalog(c.id).gear.filter(o=>wanted.includes(o.id))) {
+          if(bought.some(b=>b.id===offer.id))continue;
+          const before=t.Pt().kafra, purchase=store.buyGear(c.id,offer.id);
+          const current=t.st(c.id);t.X5(current,purchase.item.uid);t.io(current);
+          const actual=t.st(c.id),base=t.kn(purchase.item),loadout=t.yg(actual);
+          if(t.Pt().kafra!==before-purchase.price||!Object.values(actual.equipped).includes(purchase.item.uid)||Object.values(base).some(n=>!Number.isFinite(n))||!loadout)throw Error('Unusable festival gear '+offer.id);
+          await t.Ta(t.Cn(actual),actual.look,t.Qs(actual));
+          bought.push({id:offer.id,job,price:purchase.price,uid:purchase.item.uid});
+        }
+      }
+      return bought;
+    },wanted);
+    assert.deepEqual(purchases.map(x=>x.id).sort((a,b)=>a-b),[...wanted].sort((a,b)=>a-b));
+    await page.evaluate(()=>window.__roTest.openWiki());
+    await page.locator('#wk-nav [data-sec="equip"]').click();
+    for(const id of wanted)assert.equal(await page.locator(`#wk-detail [data-local-collection-item="${id}"]`).count(),1);
+    assert.deepEqual(errors,[]);
+    report.festivalCollection={purchases,pageErrors:errors};
+    await writeFile(new URL('standalone-festival-collection-browser.json',results),JSON.stringify(report,null,2));
+    console.log('Passed: 13 festival gear purchases/equips and Wiki entries.',JSON.stringify(report.festivalCollection));
+    await context.close();
+  } else if (process.argv.includes("--shop-save-only")) {
+    const initial=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("swordsman","shop-save-test");
+      t.saveStandaloneStash({...t.Pt(),kafra:1000000});
+      t.showArmorer(c.id);
+      return {id:c.id};
+    });
+    await page.locator("[data-standalone-collection]").click();
+    const rows=page.locator("[data-sc-buy]");
+    const total=await rows.count();
+    assert.ok(total>1);
+    await page.evaluate(()=>{const t=window.__roTest;t.saveStandaloneStash({...t.Pt(),kafra:0});});
+    await page.locator('[data-sc-filter="affordable"]').click();
+    assert.equal(await rows.count(),0);
+    await page.evaluate(()=>{const t=window.__roTest;t.saveStandaloneStash({...t.Pt(),kafra:1000000});});
+    await page.locator('[data-sc-filter="affordable"]').click();
+    assert.equal(await rows.count(),total);
+    await page.locator('[data-sc-slot="weapon"]').click();
+    const weaponCount=await rows.count();
+    assert.ok(weaponCount>0&&weaponCount<total);
+    await page.locator('[data-sc-slot=""]').click();
+    const id=Number(await rows.first().getAttribute("data-sc-buy"));
+    await page.locator("[data-sc-search]").fill(String(id));
+    assert.equal(await rows.count(),1);
+    await page.locator('[data-sc-filter="unowned"]').click();
+    assert.equal(await rows.count(),1);
+    await rows.first().click();
+    assert.equal(await rows.count(),0);
+    await page.locator('[data-sc-filter="unowned"]').click();
+    assert.equal(await rows.count(),1);
+    await page.locator('[data-sc-category="card"]').click();
+    await page.locator("[data-sc-search]").fill("4003");
+    assert.equal(await rows.count(),1);
+    await rows.first().click();
+    await page.locator('[data-sc-filter="unowned"]').click();
+    assert.equal(await rows.count(),0);
+    await page.locator('[data-sc-filter="unowned"]').click();
+    await page.locator('#npc-options button').last().click();
+    await page.locator('#npc-options button').last().click();
+    const before=await page.evaluate(({id,initial})=>{
+      const t=window.__roTest,c=t.st(initial.id),item=t.Pt().inventory.find(i=>i.itemId===id);
+      if(!item)throw Error("Purchase missing");
+      t.X5(c,item.uid);t.io(c);
+      const account=t.Pt();
+      document.getElementById("charselect").classList.remove("hidden");
+      return {kafra:account.kafra,gear:item.uid,cards:account.cards[4003]};
+    },{id,initial});
+    assert.equal(before.cards,1);
+    await page.locator("#save-export").click();
+    assert.equal(await page.locator(".save-preview-characters details").count(),1);
+    const downloadPromise=page.waitForEvent("download");
+    await page.locator("#npc-options button").last().click();
+    const downloaded=await downloadPromise;
+    const bytes=await readFile(await downloaded.path());
+    const exported=JSON.parse(bytes);
+    assert.equal(exported.data["ro-survivors.account.v1"].kafra,before.kafra);
+    assert.equal(exported.data["ro-survivors.account.v1"].cards[4003],1);
+    await page.evaluate(()=>{const t=window.__roTest;t.saveStandaloneStash({...t.Pt(),kafra:5});});
+    await page.locator("#save-import-file").setInputFiles({name:"roundtrip.json",mimeType:"application/json",buffer:bytes});
+    await page.locator(".save-preview-overview").waitFor({state:"visible"});
+    assert.equal(await page.locator(".save-preview-characters details").count(),1);
+    assert.match(await page.locator(".save-preview-characters summary").innerText(),/Job Lv/);
+    const backupPromise=page.waitForEvent("download");
+    await page.locator("#npc-options button").last().click();
+    const backup=JSON.parse(await readFile(await (await backupPromise).path()));
+    assert.equal(backup.data["ro-survivors.account.v1"].kafra,5);
+    const restored=await page.evaluate(initial=>{
+      const t=window.__roTest,account=t.Pt(),c=t.st(initial.id);
+      return {kafra:account.kafra,cards:account.cards[4003],equipped:Object.values(c.equipped??{})};
+    },initial);
+    assert.equal(restored.kafra,before.kafra);
+    assert.equal(restored.cards,before.cards);
+    assert.ok(restored.equipped.includes(before.gear));
+    assert.deepEqual(errors,[]);
+    report.shopSave={total,weaponCount,gear:id,card:4003,backupKafra:5,restoredKafra:restored.kafra,pageErrors:errors};
+    await writeFile(new URL("standalone-shop-save-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: collection filters, purchases, equipment, export, backup, import.",JSON.stringify(report.shopSave));
+    await context.close();
+  } else if (process.argv.includes("--batch-only")) {
+    const entries=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("swordsman","batch-test");
+      t.showStages(c,()=>{},{});return t.stageEntries().filter(s=>!s.season);
+    });
+    const stages=[];
+    for(const entry of entries){
+      await page.locator(`#stg-list [data-i="${entry.i}"]`).click();
+      const guide=await page.locator("#stg-detail .standalone-stage-guide").count();
+      if(!entry.map)assert.equal(await page.locator("#stg-go").isDisabled(),true);
+      stages.push({id:entry.id,guide,playableMap:entry.map});
+    }
+    assert.ok(stages.some(s=>s.id==="prontera"&&s.guide>0));
+    assert.ok(stages.some(s=>s.id==="pyramid"&&s.playableMap&&s.guide>0));
+    await page.locator("#stg-close").click();
+    await page.evaluate(()=>{
+      const t=window.__roTest,stash=t.Pt();t.saveStandaloneStash({...stash,kafra:1234});
+      if(t.Pt().kafra!==1234)throw Error("Stash write failed");
+      document.getElementById("charselect").classList.remove("hidden");
+    });
+    await page.locator("#save-export").click();
+    assert.equal(await page.locator(".save-preview-overview").count(),1);
+    assert.match(await page.locator(".save-preview-overview").innerText(),/1[,.]?234/);
+    assert.deepEqual(errors,[]);
+    report.batch={stages,savePreview:true,stashWrite:true,pageErrors:errors};
+    await writeFile(new URL("standalone-batch-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: stage guide, unavailable stage, stash persistence, save preview.");
+    await context.close();
+  } else if (process.argv.includes("--wiki-only")) {
+    await page.evaluate(()=>window.__roTest.openWiki());
+    await page.locator('#wk-nav [data-sec="equip"]').click();
+    const gear=await page.locator('#wk-detail [data-local-collection-item]').evaluateAll(rows=>rows.map(r=>Number(r.dataset.localCollectionItem)));
+    assert.deepEqual(gear,STANDALONE_GEAR_IDS);
+    await page.locator('#wk-nav [data-sec="cards"]').click();
+    const cards=await page.locator('#wk-detail [data-local-collection-item]').evaluateAll(rows=>rows.map(r=>Number(r.dataset.localCollectionItem)));
+    assert.deepEqual(cards,STANDALONE_CARD_IDS);
+    assert.equal(await page.locator(`#wk-detail [data-local-arena-prize="${ARENA_PRIZE_CARD}"]`).count(),1);
+    assert.deepEqual(errors,[]);
+    report.wiki={gear:gear.length,cards:cards.length,arenaPrize:ARENA_PRIZE_CARD,pageErrors:errors};
+    await writeFile(new URL("standalone-wiki-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: wiki collection gear, cards and arena reward.");
+    await context.close();
+  } else if (process.argv.includes("--presets-only")) {
+    const presetRequests=[];
+    page.on("request", request=>{if(/\/presets(?:[/?]|$)/.test(request.url()))presetRequests.push(request.url());});
+    const initial=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("swordsman","preset-test");
+      t.openPresets(c.id,()=>{});
+      return t.presetSnapshot(c);
+    });
+    assert.equal(initial.s.length,6);
+    await page.locator('#ps-list [data-save="0"]').click();
+    await page.waitForFunction(()=>window.__roTest.Pt().standalonePresets?.["preset-test"]?.length===1);
+    const changed=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.st("preset-test");
+      c.stats.str+=1;t.io(c);
+      return t.presetSnapshot(t.st(c.id));
+    });
+    assert.notDeepEqual(changed.s,initial.s);
+    await page.locator('#ps-list [data-save="1"]').click();
+    await page.waitForFunction(()=>window.__roTest.Pt().standalonePresets?.["preset-test"]?.length===2);
+    await page.locator('#ps-list [data-name="0"]').click();
+    await page.locator('#ps-name-input').fill("Battle");
+    await page.locator('#ps-name-input').press("Enter");
+    await page.waitForFunction(()=>window.__roTest.Pt().standalonePresets["preset-test"][0].name==="Battle");
+    await page.reload({waitUntil:"domcontentloaded"});await ready();
+    await page.evaluate(()=>window.__roTest.openPresets("preset-test",()=>{}));
+    await page.locator('#ps-list [data-load="0"]').click();
+    await page.waitForFunction(expected=>JSON.stringify(window.__roTest.presetSnapshot(window.__roTest.st("preset-test")).s)===JSON.stringify(expected),initial.s);
+    await page.locator('#ps-list [data-load="1"]').click();
+    await page.waitForFunction(expected=>JSON.stringify(window.__roTest.presetSnapshot(window.__roTest.st("preset-test")).s)===JSON.stringify(expected),changed.s);
+    await page.locator('#ps-list [data-save="2"]').click();
+    await page.waitForFunction(()=>window.__roTest.Pt().standalonePresets["preset-test"].length===3);
+    assert.deepEqual(presetRequests,[]);
+    assert.deepEqual(errors,[]);
+    report.presets={slots:3,renamed:true,reloaded:true,switchedStats:true,onlineRequests:presetRequests.length,pageErrors:errors};
+    await writeFile(new URL("standalone-presets-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Standalone presets passed: three slots, rename, reload, stat switching, no preset API requests.");
+    await context.close();
+  } else {
   report.migration = await page.evaluate(() => {
     const t = window.__roTest, outcomes = [];
     for (const job of t.classes()) {
@@ -359,11 +1113,36 @@ try {
         w.renderWorld();outcomes.push({id,position,skills:brain.skills.length});t.close();
       }
     }
-    if(t.stage('pyramid')||['orc_hero','osiris','baphomet'].some(id=>t.stage('mvp_arena').bosses.some(b=>b.id===id)))throw Error('Unfinished encounters were enabled');
+    if(!t.stage('pyramid')?.map||['orc_hero','osiris','baphomet'].some(id=>t.stage('mvp_arena').bosses.some(b=>b.id===id)))throw Error('Pyramid map missing or unfinished arena encounters enabled');
     return outcomes;
   });
 
+  report.arenaPrize = await page.evaluate(async () => {
+    const t = window.__roTest, c = t.make('knight');
+    await t.start(c, undefined, {...t.An, bank:1}, 'mvp_arena');
+    const w = t.getWorld(); await w.world3d.whenReady();
+    w.time = 60;
+    const kills = Object.fromEntries(w.script.bosses.map(b => [b.id, 1]));
+    const incomplete = {...kills}; delete incomplete[w.script.bosses[0].id];
+    if (await t.arenaPrize(incomplete) !== null) throw Error('Incomplete arena paid a prize');
+    if (await t.arenaPrize(kills) !== 'sent') throw Error('Arena prize was not mailed');
+    if (await t.arenaPrize(kills) !== 'had') throw Error('Duplicate arena reward');
+    const count = w.script.bosses.length; t.close();
+    return {bosses:count, incompleteRejected:true, duplicateRejected:true, pendingBeforeReload:true};
+  });
   await page.reload({waitUntil:'domcontentloaded'});await ready();
+  await page.evaluate(() => window.__roTest.openMailbox(() => {}));
+  await page.locator('#mb-claim').waitFor({state:'visible'});
+  await page.locator('#mb-claim').click();
+  await page.waitForFunction(() => window.__roTest.Pt().cards[94147] === 1);
+  report.arenaPrize.claimedThroughMailbox = true;
+  await page.locator('#mb-close').click();
+  await page.reload({waitUntil:'domcontentloaded'});await ready();
+  report.arenaPrize.persisted = await page.evaluate(() => {
+    const a = window.__roTest.Pt();
+    return a.cards[94147] === 1 && a.standaloneArenaMail?.claimed === true;
+  });
+  assert.equal(report.arenaPrize.persisted, true);
   report.persisted=await page.evaluate(()=>{const t=window.__roTest,c=t.st('browser-test');return {job:c.job,cloth:c.look.cloth,pet:t.Bc().pets.dark_snake_lord,dyes:t.sC(),cards:Object.keys(t.Pt().cards)}});
   assert.equal(report.persisted.cloth,0); // Combat fixtures never auto-apply a claimed dye.
   assert.deepEqual(report.persisted.pet,{intimacy:910,at:1,name:'Existing snake pet'});
@@ -386,7 +1165,8 @@ try {
   await offline.waitForFunction(()=>!document.querySelector('#sp-play').disabled,undefined,{timeout:120000});
   report.cache.offlineReload=true;await cached.close();
   await writeFile(new URL('standalone-browser.json',results),JSON.stringify(report,null,2));
-  console.log(`Passed: 14 second jobs, ${report.combat.reduce((n,j)=>n+j.skills,0)} skill casts, 63 gear purchases/equips, jewels, dyes, pet, challenge, responsive UI and offline cache.`);
+  console.log(`Passed: 14 second jobs, ${report.combat.reduce((n,j)=>n+j.skills,0)} skill casts, ${STANDALONE_GEAR_IDS.length} gear purchases/equips, jewels, dyes, pet, challenge, responsive UI and offline cache.`);
+  }
 } finally {
   await browser?.close();server.kill('SIGTERM');
 }

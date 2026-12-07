@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import {
-  createStandaloneTowerStore, STANDALONE_TOWER_RESUME_WINDOW,
+  createStandaloneTowerStore, standaloneTowerRecords, STANDALONE_TOWER_RESUME_WINDOW,
   STANDALONE_TOWER_MAX_REPLAY_TICKS,
 } from "../ro-survivors-frontend-2026-12-02/standalone-tower.js";
 
@@ -50,6 +50,24 @@ const card = (name) => ({ id: name, upgrade: { aspect: "damage", amount: 0.1, te
 const preset = (name = "one") => ({ deity: "bash", cards: [card(name)] });
 const replay = (ticks = 20, score = 25) => ({
   runs: [1024, 0, ticks], picks: [0, 0, ticks, 1], ticks, score,
+});
+
+test("local tower records use only saved results, keep independent maxima, and exclude dev and unplayed characters", () => {
+  const chars = [
+    {id:"first", name:"A", job:"knight", endless:{best:12,bestScore:400}, standaloneTower:{bestScore:600}},
+    {id:"second", name:"B", job:"bard", look:{gender:"f"}, endless:{best:30,bestScore:400}},
+    {id:"floor", name:"C", job:"wizard", endless:{best:45}},
+    {id:"unplayed", name:"D", job:"knight"},
+    {id:"dev", name:"Dev", endless:{best:60,bestScore:9999}},
+    {id:"invalid", endless:{best:-1,bestScore:Infinity}},
+  ];
+  const original=structuredClone(chars);
+  assert.deepEqual(standaloneTowerRecords(chars), [
+    {id:"first",name:"A",job:"knight",score:600,floor:12},
+    {id:"second",name:"B",job:"dancer",score:400,floor:30},
+    {id:"floor",name:"C",job:"wizard",score:0,floor:45},
+  ]);
+  assert.deepEqual(chars,original);
 });
 
 test("viewing local progress preserves legacy balances and makes no writes", () => {

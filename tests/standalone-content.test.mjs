@@ -2,8 +2,83 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createStandaloneCollectionStore, showStandaloneCollection,
-  STANDALONE_GEAR_IDS, STANDALONE_CARD_IDS,
+  STANDALONE_GEAR_IDS, STANDALONE_CARD_IDS, createStandaloneArenaMailbox,
+  createStandalonePresetStore, validStandalonePresets,
 } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
+
+test("Ms008 local prize requires the whole arena and remains once per account", () => {
+  let account = { cards: { 4001: 2 }, inventory: [], kafra: 50, unlocks: ["ninja"] };
+  const adapters = { getStash: () => account, saveStash: next => { account = structuredClone(next); }, now: () => 123456 };
+  const mailbox = createStandaloneArenaMailbox(adapters);
+  const full = { stageId: "mvp_arena", elapsed: 60, kills: { eclipse: 1, toad: 1 },
+    bosses: [{ id: "eclipse", t: 60 }, { id: "toad", t: 60 }], character: { id: "hero" }, won: true };
+  for (const change of [{ stageId: "prontera" }, { elapsed: 59 }, { won: false },
+    { kills: { eclipse: 1 } }, { kills: { eclipse: 1, toad: -1 } }, { character: { id: "dev" } }]) {
+    assert.equal(mailbox.award({ ...full, ...change }), null);
+  }
+  assert.deepEqual(mailbox.list(), { mail: [], unread: 0, pending: 0 });
+  assert.equal(mailbox.award(full), "sent");
+  assert.equal(mailbox.award(full), "had");
+  assert.equal(mailbox.list().pending, 1);
+  assert.deepEqual(mailbox.list().mail[0].attach, { cards: { 94147: 1 }, bound: true });
+  assert.throws(() => mailbox.delete(1));
+  const restarted = createStandaloneArenaMailbox(adapters);
+  restarted.read();
+  assert.equal(restarted.list().unread, 0);
+  restarted.claim(1);
+  assert.deepEqual(account.cards, { 4001: 2, 94147: 1 });
+  assert.deepEqual(account.unlocks, ["ninja"]);
+  assert.equal(account.kafra, 50);
+  assert.throws(() => restarted.claim(1));
+  assert.equal(restarted.list().pending, 0);
+  assert.deepEqual(restarted.delete(1), { mail: [], unread: 0, pending: 0 });
+  delete account.cards[94147];
+  assert.equal(restarted.award(full), "had");
+  assert.equal(restarted.list().pending, 0);
+});
+
+test("an imported prize card or socketed bound prize cannot be duplicated", () => {
+  for (const existing of [{ cards: { 94147: 1 }, inventory: [] }, { cards: {}, inventory: [{ cards: [94148] }] }]) {
+    let account = structuredClone(existing);
+    const box = createStandaloneArenaMailbox({ getStash: () => account, saveStash: next => { account = next; } });
+    assert.equal(box.award({ stageId: "mvp_arena", elapsed: 60, kills: { eclipse: 1 },
+      bosses: [{ id: "eclipse", t: 60 }], character: { id: "hero" }, won: true }), "had");
+    assert.equal(box.list().pending, 0);
+    assert.deepEqual(account.cards, existing.cards);
+    assert.equal(account.standaloneArenaMail.claimed, true);
+  }
+});
+
+test("standalone presets persist independently for each character, preserving account state", () => {
+  let account = {kafra: 100, cards: {4001: 1}, standaloneArenaMail: {at:1, read:false, claimed:false, deleted:false}};
+  const characters = new Set(["hero", "other"]);
+  const adapters = {getStash:()=>account, saveStash:next=>{account=structuredClone(next);}, getCharacter:id=>characters.has(id), now:()=>123};
+  const store = createStandalonePresetStore(adapters);
+  const data = {v:1, j:"knight", s:[1,2,3,4,5,6], t:{"knight.0":1}, e:{weapon:["uid",1101]}, c:{uid:[4001,null]}, d:0, p:"poring"};
+  assert.deepEqual(store.list("hero"), []);
+  for (const slot of [0,1,2]) store.save("hero",slot,data);
+  store.save("other",0,{...data,p:"lunatic"});
+  assert.equal(store.rename("hero",1,"  戰鬥配置  "),"戰鬥配置");
+  store.save("hero",1,{...data,d:2});
+  const reopened = createStandalonePresetStore(adapters);
+  assert.equal(reopened.list("hero")[1].name,"戰鬥配置");
+  assert.equal(reopened.list("hero")[1].data.d,2);
+  assert.equal(reopened.list("other")[0].data.p,"lunatic");
+  assert.equal(validStandalonePresets(account.standalonePresets),true);
+  assert.equal(validStandalonePresets({hero:[{slot:3,at:0,data}]}),false);
+  assert.throws(()=>store.save("hero",3,data));
+  assert.throws(()=>store.save("missing",0,data));
+  assert.throws(()=>store.save("hero",0,{...data,s:[]}));
+  assert.throws(()=>store.rename("hero",0,"x".repeat(21)));
+  assert.equal(reopened.rename("hero",1," "),null);
+  reopened.save("hero",0,null);
+  assert.deepEqual(reopened.list("hero").map(row=>row.slot),[1,2]);
+  characters.delete("hero"); reopened.forget("hero");
+  assert.equal(Object.hasOwn(account.standalonePresets,"hero"),false);
+  assert.equal(account.kafra,100);
+  assert.deepEqual(account.cards,{4001:1});
+  assert.equal(account.standaloneArenaMail.claimed,false);
+});
 
 const bonus = { apply(stats, multiplier) { stats.armor += multiplier; }, text() { return "+1 armor"; } };
 
@@ -19,6 +94,7 @@ function fixture(overrides = {}, initial = {}) {
   const gearDefinitions = Object.fromEntries(STANDALONE_GEAR_IDS.map((id) => [id,
     { id, slot: "armor", bonuses: [bonus] }]));
   gearDefinitions[1913] = { id: 1913, slot: "weapon", wtype: "악기", gender: "m", bonuses: [bonus] };
+  gearDefinitions[1801] = { id: 1801, slot: "weapon", jobs: ["taekwon"], bonuses: [bonus] };
   const cardDefinitions = Object.fromEntries(STANDALONE_CARD_IDS.map((id) => [id, { id, bonuses: [bonus] }]));
   const adapters = {
     isStandalone: () => standalone,
@@ -26,7 +102,7 @@ function fixture(overrides = {}, initial = {}) {
     getStash: () => account,
     saveStash: (next) => { account = next; commits++; },
     gearDefinitions, cardDefinitions,
-    canEquip: () => true,
+    canEquip: (character, definition) => definition.id !== 1801 || ["taekwon", "star_gladiator", "soul_linker"].includes(character.job),
     cardSlots: (_id, quality) => { assert.equal(quality, 0); return 2; },
     makeItem: (id, slots) => ({ uid: `new-${++serial}`, itemId: id, cards: Array(slots).fill(null) }),
     gearSellPrice: () => 20,
@@ -42,11 +118,14 @@ function fixture(overrides = {}, initial = {}) {
 const fails = (fn, code) => assert.throws(fn, (error) => error.code === code);
 
 test("only the reviewed gear and five cards are offered, without pet or dye claim APIs", () => {
-  assert.equal(STANDALONE_GEAR_IDS.length, 63);
-  assert.equal(new Set(STANDALONE_GEAR_IDS).size, 63);
+  assert.equal(STANDALONE_GEAR_IDS.length, 77);
+  assert.equal(new Set(STANDALONE_GEAR_IDS).size, 77);
+  for (const id of [1118,1209,1213,1352,1409,1461,1506,2227,2506,2623,2625,5167,13435]) assert.ok(STANDALONE_GEAR_IDS.includes(id));
+  for (const id of [2626,2715,1166,2986]) assert.ok(!STANDALONE_GEAR_IDS.includes(id));
   assert.deepEqual(STANDALONE_CARD_IDS, [4003, 4007, 4085, 4143, 4144]);
   const f = fixture();
-  for (const id of [1801, 1413, 1530, 2357, 2410, 2629, 2630, 7619, 7620, 1101, "5038", NaN]) {
+  fails(() => f.store.buyGear("hero", 1801), "unavailable");
+  for (const id of [1413, 1530, 2357, 2410, 2629, 2630, 7619, 7620, 1101, "5038", NaN]) {
     fails(() => f.store.buyGear("hero", id), "invalid");
   }
   for (const id of [4147, 4001, "4003", -1]) fails(() => f.store.buyCard("hero", id), "invalid");
@@ -56,6 +135,17 @@ test("only the reviewed gear and five cards are offered, without pet or dye clai
   assert.equal("dyes" in f.store.catalog("hero"), false);
   assert.deepEqual(Object.keys(f.store).sort(), ["buyCard", "buyGear", "catalog"]);
   assert.equal(f.commits(), 0);
+});
+
+test("only the native Taekwon Waghnak definition may omit its weapon type", () => {
+  const f = fixture();
+  assert.ok(!f.store.catalog("hero").gear.some(row => row.id === 1801));
+  f.setCharacter({ ...f.hero, job: "taekwon" });
+  assert.ok(f.store.catalog("hero").gear.some(row => row.id === 1801));
+  assert.equal(f.store.buyGear("hero", 1801).item.itemId, 1801);
+  f.adapters.gearDefinitions[1801] = { id: 1801, slot: "weapon", jobs: ["monk"], bonuses: [bonus] };
+  fails(() => f.store.buyGear("hero", 1801), "unavailable");
+  assert.equal(f.commits(), 1);
 });
 
 test("gear purchase makes one immutable fresh commit at 5x sale price, with no equip change", () => {
@@ -95,7 +185,7 @@ test("both paid categories have a 60 point floor", () => {
 
 test("browsing grants nothing, and purchases reread the wallet rather than trusting a displayed offer", () => {
   const f = fixture();
-  assert.equal(f.store.catalog("hero").gear.length, 63);
+  assert.equal(f.store.catalog("hero").gear.length, 76);
   assert.equal(f.commits(), 0);
   f.replace({ ...f.read(), kafra: 99, cards: { 4003: 20 } });
   fails(() => f.store.buyGear("hero", 5038), "funds");
@@ -290,6 +380,22 @@ test("existing-dialog UI escapes names, attributes and searches; its purchase an
   dialog.view.close();
   staleButton.onclick();
   assert.equal(f.commits(), count);
+});
+
+test("catalog distinguishes gear owned, loose cards and socketed cards without changing inventory", () => {
+  const f = fixture({}, {
+    inventory: [{uid:"a",itemId:5038,cards:[4003,null]}, {uid:"b",itemId:5038,cards:[4003,4007]}],
+    cards: {4003:2},
+  });
+  const catalog=f.store.catalog("hero");
+  assert.equal(catalog.gear.find(x=>x.id===5038).owned,2);
+  assert.equal(catalog.gear.find(x=>x.id===5038).slot,"armor");
+  assert.equal(catalog.gear.find(x=>x.id===1913).slot,"weapon");
+  assert.equal(catalog.cards.find(x=>x.id===4003).owned,2);
+  assert.equal(catalog.cards.find(x=>x.id===4003).socketed,2);
+  assert.equal(catalog.cards.find(x=>x.id===4007).owned,0);
+  assert.equal(catalog.cards.find(x=>x.id===4007).socketed,1);
+  assert.equal(f.commits(),0);
 });
 
 test("the dialog reports a stale unaffordable offer without modifying the account", () => {

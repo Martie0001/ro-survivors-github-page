@@ -1,0 +1,2 @@
+# Offline precache hashes depend on exact frontend bytes across platforms.
+/ro-survivors-frontend-2026-12-02/** text=auto eol=lf

@@ -1,6 +1,41 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createStandaloneJeweler } from "../ro-survivors-frontend-2026-12-02/standalone-jeweler.js";
+import { createStandaloneJeweler, extendStandaloneJewelRecipes } from "../ro-survivors-frontend-2026-12-02/standalone-jeweler.js";
+
+test("local skill recipes only use the actual skill aspects and preserve the native table", () => {
+  const native = { swordsman: { bash: { dmg: true, utils: ["haste", "reach"] } } };
+  const weapon = (type, aspects, tags = ["physical"]) => ({
+    kind: "weapon", type, tags, create: () => ({ aspects: () => aspects }),
+  });
+  const skills = {
+    bash: weapon("single", ["dmg"]),
+    tornado_kick: weapon("aoe", ["dmg", "cd", "area", "count"]),
+    sprint: weapon("buff", ["cd", "duration"], ["buff"]),
+    brandish_spear: weapon("aoe", ["dmg", "cd", "area", "reach"]),
+    shared: weapon("single", ["dmg", "cd"]),
+    passive: { kind: "passive" },
+  };
+  const talents = [
+    { job: "knight", learn: "brandish_spear" },
+    { job: "knight", learn: "brandish_spear" },
+    { job: "knight", learn: "bash" },
+    { job: "knight", learn: "shared" },
+    { job: "crusader", learn: "shared" },
+    { job: "knight", learn: "passive" },
+    { job: "knight", learn: "absent" },
+  ];
+  const result = extendStandaloneJewelRecipes(native, skills, talents, ["knight", "crusader"]);
+  assert.equal(result.swordsman, native.swordsman);
+  assert.deepEqual(result.taekwon, {
+    tornado_kick: { dmg: true, utils: ["haste", "area"] },
+    sprint: { dmg: false, utils: ["haste"] },
+  });
+  assert.deepEqual(result.knight, {
+    brandish_spear: { dmg: true, utils: ["haste", "area", "reach"] },
+  });
+  assert.equal(result.crusader, undefined);
+  assert.deepEqual(Object.keys(native), ["swordsman"]);
+});
 
 const rules = {
   craftDust: 100,

@@ -166,3 +166,48 @@ test("an uncollected snake egg also keeps its drop lock after resuming", () => {
   assert.equal(f.randomCalls(), 0);
   assert.deepEqual(f.state(), { pets: {} });
 });
+
+// Exercise the actual shipped NPC functions and stash persistence boundary.
+function npcFixture({kafra=500, intimacy=910, legacy=false}={}) {
+  const accountKey="account", petKey="pets";
+  const data=new Map([[accountKey,JSON.stringify({inventory:[],cards:{},materials:{},unlocks:[],kafra})],[petKey,JSON.stringify({pets:{poring:{intimacy,at:1,...(legacy?{acc:true}:{})}}})]]);
+  let failKey=null;
+  const ds={getItem:key=>data.get(key)??null,setItem(key,value){if(key===failKey)throw new Error("quota");data.set(key,value)}};
+  const context=vm.createContext({ds,Ir:accountKey,bw:petKey,xa:key=>key,Lw:key=>JSON.parse(ds.getItem(key)),PL:()=>{},Yo:next=>{try{ds.setItem(accountKey,JSON.stringify(next))}catch{}},isStandaloneGame:()=>true,$n:{poring:{acc:123},mastering:{from:"poring"}},Wn:200,gb:750,vw:910,Si:5,D5:250,d:s=>s,S:s=>s,Aa:s=>s});
+  vm.runInContext([extract("function Pt(","function Yo("),extract("function Ln(","function Bc("),extract("function yb(","function Aa("),extract("function saveStandaloneStash(","function refineStandaloneGear(")].join("\n"),context);
+  return {context,fail:key=>{failKey=key},account:()=>JSON.parse(ds.getItem(accountKey)),pets:()=>JSON.parse(ds.getItem(petKey))};
+}
+
+test("pet accessory and Kafra commit together, reject duplicate and persist through other stash writes",()=>{
+  const f=npcFixture();
+  assert.equal(f.context.H_("poring"),true);
+  assert.equal(f.account().kafra,300);
+  assert.deepEqual(f.account().standalonePetAccessories,["poring"]);
+  assert.equal(f.context.Ln().pets.poring.acc,true);
+  assert.equal(f.context.H_("poring"),false);
+  f.context.saveStandaloneStash({...f.context.Pt(),kafra:350});
+  assert.equal(f.context.Ln().pets.poring.acc,true);
+  assert.equal(f.account().kafra,350);
+});
+
+test("failed accessory purchase preserves both original records and can retry",()=>{
+  const f=npcFixture();f.fail("account");
+  assert.throws(()=>f.context.H_("poring"));
+  assert.equal(f.account().kafra,500);
+  assert.equal(f.context.Ln().pets.poring.acc,undefined);
+  f.fail(null);assert.equal(f.context.H_("poring"),true);
+});
+
+test("pet accessory respects existing ownership, intimacy and balance",()=>{
+  for(const options of [{legacy:true},{intimacy:749},{kafra:199}]){
+    const f=npcFixture(options);assert.equal(f.context.H_("poring"),false);assert.equal(f.account().kafra,options.kafra??500);
+  }
+});
+
+test("evolution respects kill count, loyalty, save failure and retains parent",()=>{
+  const low=npcFixture({intimacy:909});assert.equal(low.context.G_("mastering",{mastering:5}),false);
+  const f=npcFixture();assert.equal(f.context.G_("mastering",{mastering:4}),false);
+  f.fail("pets");assert.equal(f.context.G_("mastering",{mastering:5}),false);assert.equal(f.pets().pets.mastering,undefined);
+  f.fail(null);assert.equal(f.context.G_("mastering",{mastering:5}),true);assert.equal(f.pets().pets.mastering.intimacy,250);assert.equal(f.pets().pets.poring.intimacy,910);
+  assert.equal(f.context.G_("mastering",{mastering:5}),false);
+});

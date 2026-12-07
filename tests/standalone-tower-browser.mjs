@@ -69,7 +69,34 @@ try{
   await page.evaluate(()=>{const t=window.__towerTest;t.make();t.show();});
   await page.locator('#tk-new').waitFor({state:'visible'});
   assert.equal(await page.locator('#tk-new').isEnabled(),true);
-  assert.equal(await page.locator('#tk-nav [data-tab="ladder"]').count(),0);
+  assert.equal(await page.locator('#tk-nav [data-tab="ladder"]').count(),1);
+  await page.locator('#tk-nav [data-tab="ladder"]').click();
+  assert.equal(await page.locator('#tk-detail .tk-lrow').count(),0);
+  if(process.argv.includes('--records-only')){
+  await page.evaluate(()=>{
+    const t=window.__towerTest,c=t.st('tower-browser');
+    t.io({...c,endless:{...c.endless,best:12,bestScore:600}});
+    t.io({...c,id:'record-second',name:'塔紀錄二',slot:1,endless:{...c.endless,best:30,bestScore:400}});
+  });
+  await page.locator('#tk-nav [data-tab="tower"]').click();
+  await page.locator('#tk-nav [data-tab="ladder"]').click();
+  const rows=page.locator('#tk-detail .tk-lrow');
+  assert.equal(await rows.count(),2);
+  assert.match(await rows.nth(0).innerText(),/600/);
+  assert.match(await rows.nth(1).innerText(),/400/);
+  assert.match(await rows.nth(1).locator('i').innerText(),/30/);
+  assert.equal(await rows.nth(0).evaluate(e=>e.classList.contains('mine')),true);
+  report.localRecords=await rows.allTextContents();
+    await page.reload({waitUntil:'domcontentloaded'});await ready();
+    await page.evaluate(()=>window.__towerTest.show());
+    await page.locator('#tk-nav [data-tab="ladder"]').click();
+    assert.equal(await page.locator('#tk-detail .tk-lrow').count(),2);
+    assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);
+    report.pageErrors=errors;report.remoteTowerRequests=requests;
+    await writeFile(new URL('standalone-tower-records-browser.json',results),JSON.stringify(report,null,2));
+    console.log('Passed: local tower records, order, reload and no remote requests.');
+  }else{
+  await page.locator('#tk-nav [data-tab="tower"]').click();
   assert.equal(await page.evaluate(()=>window.__towerTest.Wc(window.__towerTest.st('tower-browser'))),60);
   await page.screenshot({path:fileURLToPath(new URL('tower-desktop.png',results))});
   await page.setViewportSize({width:390,height:844});
@@ -183,4 +210,5 @@ try{
   await writeFile(new URL('standalone-tower-browser.json',results),JSON.stringify(report,null,2));
   assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);
   console.log('Passed: local tower entry, frozen-build replay, one-use resume, floor retries, 60 supported floors, 30/50/60 dyes, upgrades/reset and persistent saves.');
+  }
 }finally{await browser?.close();server.kill('SIGTERM');}

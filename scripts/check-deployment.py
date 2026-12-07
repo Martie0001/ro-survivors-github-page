@@ -54,9 +54,9 @@ def check(root):
         if not (root / name).is_file():
             raise DeploymentError(f"Missing required file: {name}")
     for name in ("app-manifest.json", "status.json", "assets/manifest.json"):
-        json.loads((root / name).read_text())
+        json.loads((root / name).read_text(encoding="utf-8"))
 
-    worker = (root / "sw.js").read_text()
+    worker = (root / "sw.js").read_text(encoding="utf-8")
     manifest = re.search(r"const PRECACHE = JSON\.parse\(atob\('([^']+)'\)\);", worker)
     identity = re.search(r"const SHELL = 'ro-shell-([0-9a-f]{12})';", worker)
     if not manifest or not identity:
@@ -95,12 +95,12 @@ def check(root):
 
     for html in root.glob("*.html"):
         parser = Resources()
-        parser.feed(html.read_text())
+        parser.feed(html.read_text(encoding="utf-8"))
         for url in parser.urls:
             require_cached(html, url)
     scripts = sorted(root.rglob("*.js"))
     for script in scripts:
-        source = script.read_text()
+        source = script.read_text(encoding="utf-8")
         for pattern in (STATIC_IMPORT, DYNAMIC_IMPORT):
             for match in pattern.finditer(source):
                 require_cached(script, match[1])
