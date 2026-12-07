@@ -1,10 +1,57 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readSave, describeStandaloneSave} from "../ro-survivors-frontend-2026-12-02/save-transfer.js";
 import {
   createStandaloneCollectionStore, showStandaloneCollection,
   STANDALONE_GEAR_IDS, STANDALONE_CARD_IDS, createStandaloneArenaMailbox,
   createStandalonePresetStore, validStandalonePresets,
+  getStandaloneStageRecord, recordStandaloneStageRun,
 } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
+
+test("local stage records start at the first settlement and separate stages and characters", () => {
+  const character={id:"hero",record:{runs:100,totalKills:900}};
+  const result={stage:"prontera",time:91.7,level:5,kills:12,win:false};
+  assert.equal(getStandaloneStageRecord(character,"prontera"),null);
+  assert.equal(recordStandaloneStageRun(character,result).bestTime,91);
+  recordStandaloneStageRun(character,{...result,time:60,level:7,kills:20,win:true});
+  recordStandaloneStageRun(character,{...result,stage:"sunken_story"});
+  assert.deepEqual(getStandaloneStageRecord(JSON.parse(JSON.stringify(character)),"prontera"),
+    {runs:2,wins:1,bestTime:91,bestKills:20,bestLevel:7,totalTime:151,totalKills:32});
+  assert.equal(getStandaloneStageRecord(character,"sunken_story").runs,1);
+  assert.equal(getStandaloneStageRecord({id:"other",record:{}},"prontera"),null);
+  assert.equal(character.record.runs,100);
+});
+test("local stage records ignore skipped, developer and malformed settlements", () => {
+  const result={stage:"prontera",time:9,level:2,kills:3,win:true};
+  const character={id:"hero",record:{}};
+  for(const change of [{skipped:true},{stage:"__proto__"},{stage:"constructor"},{time:NaN},{time:-1},{kills:-1},{level:0},{win:1}])
+    assert.equal(recordStandaloneStageRun(character,{...result,...change}),null);
+  assert.equal(recordStandaloneStageRun({...character,dev:true},result),null);
+  assert.equal(recordStandaloneStageRun({...character,id:"dev"},result),null);
+  assert.deepEqual(character.record,{});
+  character.record.standaloneStages={prontera:{runs:2,wins:3}};
+  assert.equal(getStandaloneStageRecord(character,"prontera"),null);
+  assert.equal(recordStandaloneStageRun(character,result).runs,1);
+});
+test("save transfer preserves stage records, accepts legacy saves and rejects malformed records", () => {
+  const key="ro-survivors.characters.v1";
+  const rules={maxCharacters:5,isJob:job=>job==="swordsman",isStage:()=>true};
+  const hero={id:"hero",name:"Hero",job:"swordsman",slot:0,look:{gender:"m",hair:1,hairColor:0,cloth:0},record:{}};
+  const legacy={...hero,id:"legacy",slot:1,record:{}};
+  recordStandaloneStageRun(hero,{stage:"prontera",time:91.7,level:5,kills:12,win:false});
+  recordStandaloneStageRun(hero,{stage:"sunken_story",time:60,level:7,kills:20,win:true});
+  const save={format:"ro-survivors-save",version:1,exportedAt:"2026-12-08T00:00:00Z",data:{[key]:[hero,legacy]}};
+  const parsed=readSave(JSON.stringify(save),rules);
+  assert.deepEqual(parsed.data[key],save.data[key]);
+  assert.equal(describeStandaloneSave(parsed.data).recordedStages,2);
+  assert.equal(describeStandaloneSave({[key]:[legacy]}).recordedStages,0);
+  const row=hero.record.standaloneStages.prontera;
+  for(const invalid of [null,[],{constructor:row},{"bad id":row},{prontera:{...row,wins:2}},{prontera:{...row,totalKills:0}},{prontera:{...row,bestTime:-1}},{prontera:{...row,runs:0}}]){
+    const corrupt=structuredClone(save);
+    corrupt.data[key][0].record.standaloneStages=invalid;
+    assert.throws(()=>readSave(JSON.stringify(corrupt),rules),/Invalid characters|Invalid save key/);
+  }
+});
 
 test("Ms008 local prize requires the whole arena and remains once per account", () => {
   let account = { cards: { 4001: 2 }, inventory: [], kafra: 50, unlocks: ["ninja"] };
@@ -176,6 +223,27 @@ test("card purchase charges 2x its sale price and preserves gear, sockets and un
   assert.equal(f.commits(), 1);
 });
 
+test("batch card purchases charge the full amount and commit once without changing fitted cards", () => {
+  const f = fixture(), original = structuredClone(f.read());
+  assert.deepEqual(f.store.buyCard("hero",4003,5),{kind:"card",id:4003,price:1500,quantity:5});
+  assert.equal(f.read().kafra,8500);
+  assert.equal(f.read().cards[4003],7);
+  assert.deepEqual(f.read().inventory,original.inventory);
+  assert.deepEqual(f.read().jewels,original.jewels);
+  assert.equal(f.commits(),1);
+});
+
+test("invalid, insufficient and overflowing card batches never partly commit", () => {
+  const f = fixture(), before = structuredClone(f.read());
+  for(const count of [0,-1,1.5,101,NaN,"5"]) fails(()=>f.store.buyCard("hero",4003,count),"invalid");
+  fails(()=>f.store.buyCard("hero",4003,100),"funds");
+  assert.deepEqual(f.read(),before);
+  assert.equal(f.commits(),0);
+  f.replace({...f.read(),cards:{4003:Number.MAX_SAFE_INTEGER-1}});
+  fails(()=>f.store.buyCard("hero",4003,2),"overflow");
+  assert.equal(f.commits(),0);
+});
+
 test("both paid categories have a 60 point floor", () => {
   const f = fixture({ gearSellPrice: () => 0, cardSellPrice: () => 1 });
   assert.equal(f.store.buyGear("hero", 5038).price, 60);
@@ -310,12 +378,13 @@ test("synchronous adapter contract rejects async item factories", () => {
 });
 
 function dialogFixture(f, presentation = {}) {
-  let latest, categories = [], purchases = [], input, removed = 0;
-  const wrapper = { remove() { removed++; } };
+  let latest, categories = [], purchases = [], rows = [], input, sorter, count, empty, removed = 0, renders = 0;
+  const wrapper = { scrollTop: 0, remove() { removed++; } };
   const root = {
     querySelectorAll: (selector) => selector === "[data-sc-category]" ? categories
-      : selector === "[data-sc-buy]" ? purchases : [],
-    querySelector: (selector) => selector === ".standalone-collection" ? wrapper : input,
+      : selector === "[data-sc-buy]" ? purchases : selector === "[data-sc-entry]" ? rows : [],
+    querySelector: (selector) => ({".standalone-collection": wrapper, "[data-sc-search]": input,
+      "[data-sc-sort]": sorter, "[data-sc-count]": count, "[data-sc-empty]": empty})[selector],
   };
   let backs = 0;
   const view = showStandaloneCollection({
@@ -330,13 +399,21 @@ function dialogFixture(f, presentation = {}) {
         .map((match) => ({ dataset: { scCategory: match[1] } }));
       purchases = [...html.matchAll(/data-sc-buy="([^"]+)"/g)]
         .map((match) => ({ dataset: { scBuy: match[1] } }));
-      input = html.includes("data-sc-search") ? { value: "", selectionStart: 0, focus() {}, setSelectionRange() {} } : null;
+      renders++;
+      rows = [...html.matchAll(/data-sc-entry="([^"]+)"( hidden)?>/g)]
+        .map(match => ({dataset:{scEntry:match[1]},hidden:!!match[2]}));
+      input = html.includes("data-sc-search") ? { value: "", selectionStart: 0, focus() {}, setSelectionRange() {},
+        addEventListener(name, handler) { this["on" + name] = handler; } } : null;
+      sorter = { value: "default", focus() {} };
+      count = { textContent: String(rows.filter(row=>!row.hidden).length) };
+      empty = { hidden: rows.some(row=>!row.hidden) };
     },
     ...presentation,
   });
   return { view, latest: () => latest, category: (id) => categories.find((entry) => entry.dataset.scCategory === id),
     purchase: (id) => purchases.find((entry) => entry.dataset.scBuy === String(id)), input: () => input,
-    backs: () => backs, removed: () => removed };
+    backs: () => backs, removed: () => removed, renders: () => renders,
+    rows: () => rows, sorter: () => sorter, count: () => count, empty: () => empty };
 }
 
 test("collection contents own their scrolling wrapper and image/text row layouts, and Back cleans up", () => {
@@ -380,6 +457,61 @@ test("existing-dialog UI escapes names, attributes and searches; its purchase an
   dialog.view.close();
   staleButton.onclick();
   assert.equal(f.commits(), count);
+});
+
+test("search retains the input and supports composition, empty results and sorting", () => {
+  const f = fixture({gearSellPrice: item => item.itemId});
+  const dialog = dialogFixture(f, {itemName: id=>id===5038?"中文頭飾":`Item ${id}`});
+  const input = dialog.input(), renders = dialog.renders();
+  input.oncompositionstart();
+  input.value = "中文";
+  input.oninput({isComposing:true});
+  assert.equal(dialog.renders(),renders);
+  assert.equal(dialog.rows().filter(row=>!row.hidden).length,76);
+  input.oncompositionend();
+  assert.equal(dialog.input(),input);
+  assert.equal(dialog.renders(),renders);
+  assert.equal(dialog.count().textContent,"1");
+  assert.equal(dialog.rows().filter(row=>!row.hidden)[0].dataset.scEntry,"中文頭飾 5038");
+  input.value = "no matching item";
+  input.oninput();
+  assert.equal(dialog.empty().hidden,false);
+  assert.equal(dialog.count().textContent,"0");
+  input.value = "";
+  input.oninput();
+  dialog.sorter().value = "price-asc";
+  dialog.sorter().onchange();
+  const ids = [...dialog.latest().html.matchAll(/data-sc-buy="(\d+)"/g)].map(match=>Number(match[1]));
+  assert.deepEqual(ids,[...ids].sort((a,b)=>a-b));
+  dialog.sorter().value = "price-desc";
+  dialog.sorter().onchange();
+  const desc = [...dialog.latest().html.matchAll(/data-sc-buy="(\d+)"/g)].map(match=>Number(match[1]));
+  assert.deepEqual(desc,[...ids].reverse());
+  assert.equal(f.commits(),0);
+});
+
+test("collection previews use the real offer prototype and escape the supplied descriptions", () => {
+  const f = fixture();
+  const dialog = dialogFixture(f, {
+    gearDetails(item,id) {
+      assert.equal(id,"hero");
+      assert.equal(item.tier,1);
+      assert.equal(item.quality,0);
+      assert.deepEqual(item.cards,[null,null]);
+      return {score:12,bonuses:["<b>Power</b>"]};
+    },
+    cardDetails(id,characterId) {
+      assert.equal(characterId,"hero");
+      assert.ok(STANDALONE_CARD_IDS.includes(id));
+      return {score:5,bonuses:["Card effect"]};
+    },
+  });
+  assert.match(dialog.latest().html,/data-sc-score>GS 12/);
+  assert.match(dialog.latest().html,/data-sc-bonuses>&lt;b&gt;Power&lt;\/b&gt;/);
+  dialog.category("card").onclick();
+  assert.match(dialog.latest().html,/data-sc-score>GS 5/);
+  assert.match(dialog.latest().html,/data-sc-bonuses>Card effect/);
+  assert.equal(f.commits(),0);
 });
 
 test("catalog distinguishes gear owned, loose cards and socketed cards without changing inventory", () => {

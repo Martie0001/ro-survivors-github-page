@@ -24,6 +24,42 @@ const gearSlots = new Set([
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isAmount = (value) => Number.isSafeInteger(value) && value >= 0;
 
+// Local personal records begin with the first settled run after this feature
+// is installed. Legacy character totals cannot be attributed to stages.
+const stageRecordFields = ["runs", "wins", "bestTime", "bestKills", "bestLevel", "totalTime", "totalKills"];
+const validStageId = id => typeof id === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(id) && !["constructor", "prototype"].includes(id);
+const validStageRecord = row => isRecord(row) && stageRecordFields.every(key => isAmount(row[key]))
+  && row.runs > 0 && row.wins <= row.runs && row.bestTime <= row.totalTime && row.bestKills <= row.totalKills;
+export function validStandaloneStageRecords(records) {
+  return isRecord(records) && Object.entries(records).every(([id, row]) => validStageId(id) && validStageRecord(row));
+}
+export function getStandaloneStageRecord(character, stageId) {
+  const records = character?.record?.standaloneStages;
+  if (!validStageId(stageId) || !isRecord(records) || !Object.hasOwn(records, stageId)) return null;
+  const row = records[stageId];
+  return validStageRecord(row) ? row : null;
+}
+export function recordStandaloneStageRun(character, result) {
+  const stageId = result?.stage;
+  if (!isRecord(character?.record) || character.dev || character.id === "dev" || result?.skipped
+    || !validStageId(stageId) || typeof result.win !== "boolean"
+    || !Number.isFinite(result.time) || result.time < 0 || !isAmount(Math.floor(result.time))
+    || !isAmount(result.kills) || !isAmount(result.level) || result.level < 1) return null;
+  const old = getStandaloneStageRecord(character, stageId) ?? Object.fromEntries(stageRecordFields.map(key => [key, 0]));
+  const time = Math.floor(result.time);
+  const next = {
+    runs: old.runs + 1, wins: old.wins + Number(result.win),
+    bestTime: Math.max(old.bestTime, time), bestKills: Math.max(old.bestKills, result.kills),
+    bestLevel: Math.max(old.bestLevel, result.level),
+    totalTime: old.totalTime + time, totalKills: old.totalKills + result.kills,
+  };
+  if (!validStageRecord(next)) return null;
+  const records = isRecord(character.record.standaloneStages) ? character.record.standaloneStages : {};
+  character.record.standaloneStages = { ...records, [stageId]: next };
+  return next;
+}
+
+
 // Ms008's original account-wide reward. The existing mailbox UI consumes this
 // local adapter instead of the online API in standalone mode.
 export const ARENA_PRIZE_CARD = 94147;
@@ -289,19 +325,20 @@ export function createStandaloneCollectionStore(adapters) {
         return { kind: "gear", id, price: offer.price, item };
       });
     },
-    buyCard(characterId, id) {
+    buyCard(characterId, id, quantity = 1) {
       return transaction(() => {
         character(characterId);
+        if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100) fail("invalid");
         const offer = cardOffer(id);
         const current = stash();
-        const count = current.cards[id] ?? 0;
-        if (!isAmount(count) || count === Number.MAX_SAFE_INTEGER) fail("overflow");
-        if (current.kafra < offer.price) fail("funds");
+        const count = current.cards[id] ?? 0, total = offer.price * quantity;
+        if (!isAmount(count) || !isAmount(count + quantity) || !isAmount(total)) fail("overflow");
+        if (current.kafra < total) fail("funds");
         sync(saveStash, {
-          ...current, kafra: current.kafra - offer.price,
-          cards: { ...current.cards, [id]: count + 1 },
+          ...current, kafra: current.kafra - total,
+          cards: { ...current.cards, [id]: count + quantity },
         });
-        return { kind: "card", id, price: offer.price };
+        return { kind: "card", id, price: total, quantity };
       });
     },
   });
@@ -331,7 +368,7 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
     failed: () => tr("No se pudo completar la operación.", "The transaction could not be completed.", "無法完成這筆交易。", "Não foi possível concluir a operação.", "処理を完了できませんでした。"),
   };
   const errorText = (error) => (errors[error?.code] ?? errors.failed)();
-  let category = "gear", query = "", slot = "", affordable = false, unowned = false, active = true;
+  let category = "gear", query = "", slot = "", affordable = false, unowned = false, sort = "default", cardCount = 1, active = true;
   const slotNames = {
     head_top: () => tr("Cabeza (sup.)", "Upper head", "頭上", "Cabeça (sup.)", "頭上段"),
     head_mid: () => tr("Cabeza (med.)", "Middle head", "頭中", "Cabeça (meio)", "頭中段"),
@@ -348,13 +385,14 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
       : id;
   const icon = (kind, id) => kind === "gear" ? adapters.itemIcon?.(id)
     : kind === "card" ? adapters.cardIcon?.(id) : null;
-  const buy = (kind, id) => {
+  const buy = (kind, id, quantity = 1) => {
     if (!active) return;
     try {
       if (kind === "gear") store.buyGear(characterId, id);
-      else if (kind === "card") store.buyCard(characterId, id);
+      else if (kind === "card") store.buyCard(characterId, id, quantity);
       else return;
-      render(tr("Añadido a tu colección.", "Added to your collection.", "已加入收藏。", "Adicionado à sua coleção.", "コレクションに追加しました。"));
+      const message = tr("Añadido a tu colección.", "Added to your collection.", "已加入收藏。", "Adicionado à sua coleção.", "コレクションに追加しました。");
+      render(quantity > 1 ? `${message} ×${quantity}` : message);
     } catch (error) { render(errorText(error), true); }
   };
   const render = (message = "", error = false) => {
@@ -365,15 +403,29 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
       return;
     }
     const source = category === "gear" ? catalog.gear : catalog.cards;
+    const quantity = category === "card" ? cardCount : 1;
     const entries = source.filter(entry =>
-      `${label(category, entry.id)} ${entry.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())
-      && (category !== "gear" || !slot || entry.slot === slot)
-      && (!affordable || entry.price <= catalog.balance)
+      (category !== "gear" || !slot || entry.slot === slot)
+      && (!affordable || entry.price * quantity <= catalog.balance)
       && (!unowned || entry.owned + (entry.socketed ?? 0) === 0));
+    if (sort === "price-asc") entries.sort((a, b) => a.price - b.price || a.id - b.id);
+    else if (sort === "price-desc") entries.sort((a, b) => b.price - a.price || a.id - b.id);
+    else if (sort === "name") entries.sort((a, b) => label(category, a.id).localeCompare(label(category, b.id)) || a.id - b.id);
+    const previousScroll = root()?.querySelector(".standalone-collection")?.scrollTop ?? 0;
     const tabs = Object.entries(names).map(([id, name]) =>
       `<button class="inv-chip${category === id ? " active" : ""}" data-sc-category="${id}">${escapeHTML(name())}</button>`).join("");
     const searchLabel = tr("Buscar", "Search", "搜尋名稱或編號", "Buscar", "検索");
     const search = `<p><input type="search" data-sc-search value="${escapeHTML(query)}" placeholder="${escapeHTML(searchLabel)}" aria-label="${escapeHTML(searchLabel)}"></p>`;
+    const sortLabel = tr("Orden", "Sort", "排序", "Ordenar", "並び順");
+    const sortOptions = {
+      default: tr("Predeterminado", "Default", "預設", "Padrão", "既定"),
+      "price-asc": tr("Precio ascendente", "Price: low to high", "價格：低至高", "Preço crescente", "価格の安い順"),
+      "price-desc": tr("Precio descendente", "Price: high to low", "價格：高至低", "Preço decrescente", "価格の高い順"),
+      name: tr("Nombre", "Name", "名稱", "Nome", "名前"),
+    };
+    const sortControl = `<label class="sc-sort">${escapeHTML(sortLabel)} <select data-sc-sort>${Object.entries(sortOptions).map(([key, title]) => `<option value="${key}"${sort === key ? " selected" : ""}>${escapeHTML(title)}</option>`).join("")}</select></label>`;
+    const cardCounts = [1,2,3,4,5,6,7,8,9,10,20,50,100];
+    const quantityControl = category === "card" ? `<label class="sc-sort">${escapeHTML(tr("Cantidad","Quantity","購買數量","Quantidade","購入数"))} <select data-sc-quantity>${cardCounts.map(count=>`<option value="${count}"${quantity===count?" selected":""}>${count}</option>`).join("")}</select></label>` : "";
     const chip = (attr, value, selected, text) => `<button class="inv-chip${selected ? " active" : ""}" ${attr}="${escapeHTML(value)}" aria-pressed="${selected}">${escapeHTML(text)}</button>`;
     const slots = category === "gear" ? '<div class="inv-filters">' +
       chip("data-sc-slot", "", !slot, tr("Todo", "All slots", "全部部位", "Todos", "全装備部位")) +
@@ -384,17 +436,27 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
     const note = category === "gear" ? tr("Equipo común de tier 1 para este personaje.", "Common tier 1 gear this character can use.", "此角色可使用的普通品質、第 1 階裝備。", "Equipamento comum do tier 1 para este personagem.", "このキャラクターが使えるTier 1のコモン装備です。") : "";
     const rows = entries.map((entry) => {
       const picture = icon(category, entry.id);
-      const disabled = catalog.balance < entry.price;
-      const text = `${tr("Comprar", "Buy", "購買", "Comprar", "購入")} · ${amount(entry.price)}`;
+      const total = entry.price * quantity;
+      const disabled = !isAmount(total) || catalog.balance < total;
+      const text = `${tr("Comprar", "Buy", "購買", "Comprar", "購入")}${quantity>1?" ×"+quantity:""} · ${amount(total)}`;
       const owned = tr("En posesión", "Owned", "持有", "Possuído", "所持") + " " + entry.owned;
       const details = category === "gear"
         ? [slotNames[entry.slot](), "Tier 1", tr("Ranuras", "Card slots", "卡槽", "Slots", "カードスロット") + " " + entry.prototype.cards.length, owned]
         : [names.card(), owned, tr("Insertadas", "Socketed", "已鑲嵌", "Inseridas", "装着済み") + " " + entry.socketed];
+      if (category === "card" && quantity > 1) details.push(tr("Precio unitario","Unit price","單價","Preço unitário","単価") + " " + amount(entry.price));
       if (category === "gear" && entry.id === 1801) details.push(tr("Aspecto sin arma", "Unarmed appearance", "暫用徒手外觀", "Aparência sem arma", "素手の外観"));
-      return `<div class="ore-row sc-item-row${picture ? "" : " sc-item-row--text"}">${picture ? `<img src="${escapeHTML(picture)}" alt="">` : ""}<div class="cand-info"><b>${escapeHTML(label(category, entry.id))}</b><small>${escapeHTML(details.join(" · "))}</small></div><div class="ore-buy"><button class="ro-btn small" data-sc-buy="${escapeHTML(entry.id)}"${disabled ? " disabled" : ""}>${escapeHTML(text)}</button></div></div>`;
+      const preview = category === "gear" ? adapters.gearDetails?.(entry.prototype, characterId)
+        : adapters.cardDetails?.(entry.id, characterId);
+      const bonusText = (preview?.bonuses ?? []).filter(value => typeof value === "string" && value.trim());
+      const score = Number.isFinite(preview?.score) ? `<small class="sc-score" data-sc-score>GS ${escapeHTML(amount(preview.score))}</small>` : "";
+      const bonuses = bonusText.length ? `<small class="sc-bonuses" data-sc-bonuses>${bonusText.map(escapeHTML).join(" · ")}</small>` : "";
+      const searchKey = `${label(category, entry.id)} ${entry.id}`.toLocaleLowerCase();
+      return `<div class="ore-row sc-item-row${picture ? "" : " sc-item-row--text"}" data-sc-entry="${escapeHTML(searchKey)}"${searchKey.includes(query.toLocaleLowerCase().trim()) ? "" : " hidden"}>${picture ? `<img src="${escapeHTML(picture)}" alt="">` : ""}<div class="cand-info"><b>${escapeHTML(label(category, entry.id))}</b><small>${escapeHTML(details.join(" · "))}</small>${score}${bonuses}</div><div class="ore-buy"><button class="ro-btn small" data-sc-buy="${escapeHTML(entry.id)}"${disabled ? " disabled" : ""}>${escapeHTML(text)}</button></div></div>`;
     }).join("");
     const empty = tr("Nada para este filtro.", "No matching items.", "沒有符合條件的物品。", "Nenhum item correspondente.", "該当するアイテムがありません。");
-    adapters.showDialog(title(), `<div class="standalone-collection"><div class="inv-filters">${tabs}</div>${search}${slots}${filters}${note ? `<p class="muted">${escapeHTML(note)}</p>` : ""}<div class="ore-list">${rows || `<p>${escapeHTML(empty)}</p>`}</div><p>${escapeHTML(tr("Puntos Kafra", "Kafra Points", "卡普拉點數", "Pontos Kafra", "カプラポイント"))}: <b>${escapeHTML(amount(catalog.balance))}</b></p>${message ? `<p${error ? ' class="error"' : ""}>${escapeHTML(message)}</p>` : ""}</div>`, backOptions());
+    const visibleCount = entries.filter(entry => `${label(category, entry.id)} ${entry.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())).length;
+    const countLabel = tr("Resultados", "Results", "搜尋結果", "Resultados", "検索結果");
+    adapters.showDialog(title(), `<div class="standalone-collection"><div class="inv-filters">${tabs}</div>${search}${slots}${filters}${sortControl}${quantityControl}<p class="muted sc-count" aria-live="polite">${escapeHTML(countLabel)}: <span data-sc-count>${visibleCount}</span> / ${source.length}</p>${note ? `<p class="muted">${escapeHTML(note)}</p>` : ""}<div class="ore-list">${rows}<p data-sc-empty${visibleCount ? " hidden" : ""}>${escapeHTML(empty)}</p></div><p>${escapeHTML(tr("Puntos Kafra", "Kafra Points", "卡普拉點數", "Pontos Kafra", "カプラポイント"))}: <b>${escapeHTML(amount(catalog.balance))}</b></p>${message ? `<p${error ? ' class="error"' : ""}>${escapeHTML(message)}</p>` : ""}</div>`, backOptions());
     const dialog = root();
     dialog?.querySelectorAll("[data-sc-category]").forEach((button) => {
       button.onclick = () => {
@@ -422,18 +484,46 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
     });
     dialog?.querySelectorAll("[data-sc-buy]").forEach((button) => {
       const kind = category;
-      button.onclick = () => buy(kind, Number(button.dataset.scBuy));
+      button.onclick = () => buy(kind, Number(button.dataset.scBuy), quantity);
     });
-    const input = dialog?.querySelector("[data-sc-search]");
-    if (input) input.oninput = () => {
-      query = input.value;
-      const selection = input.selectionStart;
+    const wrapper = dialog?.querySelector(".standalone-collection");
+    if (wrapper) wrapper.scrollTop = previousScroll;
+    const sortInput = dialog?.querySelector("[data-sc-sort]");
+    if (sortInput) sortInput.onchange = () => {
+      if (!Object.hasOwn(sortOptions, sortInput.value)) return;
+      sort = sortInput.value;
       render();
-      const replacement = root()?.querySelector("[data-sc-search]");
-      replacement?.focus();
-      // Search inputs do not support setSelectionRange in every browser.
-      try { replacement?.setSelectionRange(selection, selection); } catch {}
+      root()?.querySelector("[data-sc-sort]")?.focus();
     };
+    const quantityInput = dialog?.querySelector("[data-sc-quantity]");
+    if (quantityInput) quantityInput.onchange = () => {
+      const count = Number(quantityInput.value);
+      if (!cardCounts.includes(count)) return;
+      cardCount = count;
+      render();
+      root()?.querySelector("[data-sc-quantity]")?.focus();
+    };
+    const input = dialog?.querySelector("[data-sc-search]");
+    const filterSearch = () => {
+      if (!active || !input) return;
+      query = input.value;
+      const needle = query.toLocaleLowerCase().trim();
+      let count = 0;
+      dialog.querySelectorAll("[data-sc-entry]").forEach(row => {
+        row.hidden = !row.dataset.scEntry.includes(needle);
+        if (!row.hidden) count++;
+      });
+      const counter = dialog.querySelector("[data-sc-count]");
+      if (counter) counter.textContent = String(count);
+      const noResults = dialog.querySelector("[data-sc-empty]");
+      if (noResults) noResults.hidden = count !== 0;
+    };
+    if (input) {
+      let composing = false;
+      input.addEventListener("compositionstart", () => { composing = true; });
+      input.addEventListener("compositionend", () => { composing = false; filterSearch(); });
+      input.oninput = event => { if (!composing && !event?.isComposing) filterSearch(); };
+    }
   };
   const cleanup = () => {
     active = false;

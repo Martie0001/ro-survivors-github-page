@@ -1,4 +1,4 @@
-import { validStandalonePresets } from "./standalone-content.js";
+import { validStandalonePresets, validStandaloneStageRecords } from "./standalone-content.js";
 import { STANDALONE_TOWER_RESUME_WINDOW } from "./standalone-tower.js";
 
 const format = "ro-survivors-save";
@@ -76,6 +76,7 @@ function validCharacter(character, rules) {
     && isRecord(character.look) && ["m", "f"].includes(character.look.gender)
     && ["hair", "hairColor", "cloth"].every(key => isCount(character.look[key]))
     && isRecord(character.record)
+    && (character.record.standaloneStages === undefined || validStandaloneStageRecords(character.record.standaloneStages))
     && (character.equipped === undefined || isRecord(character.equipped))
     && (character.stagesCleared === undefined || Array.isArray(character.stagesCleared))
     && validAccount(character);
@@ -112,6 +113,10 @@ export function describeStandaloneSave(data, now = Date.now()) {
     inventory, characters: characters.length,
     runs: characters.filter(character => data[runPrefix + character.id]).length,
     towerRuns,
+    recordedStages: characters.reduce((sum, character) => {
+      const records = character.record?.standaloneStages;
+      return sum + (validStandaloneStageRecords(records) ? Object.keys(records).length : 0);
+    }, 0),
     cards: cardStores.flatMap(Object.values).reduce((total, amount) => total + amount, 0),
     socketedCards: inventory.reduce((total, item) => total + (item.cards ?? []).filter(Boolean).length, 0),
     pets: Object.keys(data[petsKey]?.pets ?? {}).length,
@@ -287,6 +292,7 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
       [translate("Personajes", "Characters", "角色", "Personagens", "キャラクター"), characters.length],
       [translate("Partidas en curso", "Suspended runs", "未完成的關卡", "Partidas em andamento", "中断中のプレイ"), stats.runs],
       [translate("Torre suspendida", "Suspended tower runs", "無盡塔續玩", "Torre suspensa", "中断中の塔"), stats.towerRuns],
+      [translate("Registros de etapas", "Stage records", "個人關卡紀錄", "Registros de fases", "ステージ記録"), stats.recordedStages],
     ];
     count.textContent = counts.map(([label, total]) => `${label} ${total}`).join(" · ");
     body.appendChild(count);
@@ -316,6 +322,12 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
       const heading = document.createElement("summary");
       heading.textContent = `${character.name} · ${describeCharacter(character)} · Base Lv ${character.level ?? 1} · Job Lv ${character.jobLevel ?? 1}`;
       details.appendChild(heading);
+      const records = character.record?.standaloneStages;
+      if (validStandaloneStageRecords(records) && Object.keys(records).length) {
+        const recordSummary = document.createElement("p");
+        recordSummary.textContent = translate("Registros de etapas", "Stage records", "個人關卡紀錄", "Registros de fases", "ステージ記録") + " · " + Object.keys(records).length;
+        details.appendChild(recordSummary);
+      }
       const equipped = describeEquipment(character, inventory);
       const itemList = document.createElement("ul");
       for (const text of equipped.length ? equipped : [

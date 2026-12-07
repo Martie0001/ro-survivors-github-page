@@ -31,7 +31,8 @@ def main():
         raise SystemExit("Cannot locate the Service Worker shell manifest")
     original = json.loads(base64.b64decode(match[1]))
     paths = [entry[0] for entry in original]
-    for name in ("standalone-jeweler.js", "standalone-content.js", "standalone-content.css",
+    for name in ("standalone-news.js", "standalone-splash.css", "release.json",
+                 "standalone-jeweler.js", "standalone-content.js", "standalone-content.css",
                  "standalone-battle-controls.js", "standalone-tower.js", "standalone-tower-runtime.js",
                  "standalone-pyramid-player.js", "standalone-pyramid-status.js",
                  "standalone-pyramid.js", "standalone-stage-state.js"):

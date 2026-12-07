@@ -11,7 +11,7 @@ import { verifyPyramid } from "./pyramid-browser.mjs";
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const results = new URL("../test-results/", import.meta.url);
 await mkdir(results, { recursive: true });
-const server = spawn("python3", ["serve_local.py", "--no-browser", "--port", "0"], { cwd: repo });
+const server = spawn(process.env.PYTHON_PATH ?? "python3", ["serve_local.py", "--no-browser", "--port", "0"], { cwd: repo });
 const url = await new Promise((resolve, reject) => {
   let output = "";
   const timeout = setTimeout(() => reject(new Error("Local test server did not start")), 10000);
@@ -31,10 +31,10 @@ window.__roTest={
  OI,II,BI,Aw,vg,yg,K5,st,io,Yo,Pt,js,za,Wt,Ae,Zt,It,we,Gr,na,f_,PB,qB,QU,A3,Xe,
  Rw,ao,ob,Rk,ub,Lh,ig,kn,X5,Ta,Cn,Qs,ox,I1,e3,sC,MI,Bc,ww,D5,b9,g9,$h,ug,Rc,Lv,
  Ao,Lo,W5,Ym,hl,We,R3,Tw,zu,qE,bb,Wi,
- refineStandaloneGear,openSmith:WU,openShop:KU,Kd,ic,pb,au,Ut,
+ refineStandaloneGear,openSmith:WU,openShop:KU,Kd,Vd,orePrice:id=>hb[id],ic,pb,au,Ut,
  achievements:aC,saveAchievements:ad,achievementState:wa,openChronicle:RG,perkPoints:()=>kb(wa()),perkUses:_I,openPetKeeper:f9,closeStylist:t3,
  talentTreeHtml:FA,talentTooltip:zf,
- showArmorer:VU,openCollection,collectionAdapters,createStandaloneCollectionStore,
+ showArmorer:VU,openCollection,collectionAdapters,createStandaloneCollectionStore,Ri,Xo,Wl,Ca,
  openFestival:()=>x9(localFestivalControls,()=>{}),festivalInfo:localFestivalControls.info,festivalDefs:()=>({balls:Fc,frags:vi,incense:ku,cost:$b.incense,cosmetics:Xl.map(dx),cards:oR}),festivalOwned:()=>[...Jv()],festivalSlot:id=>_a[id].slot,festivalWorn:id=>og(id),festivalOdds:()=>({normal:pt.louyang.rare.chance,boost:$b.incenseChance}),festivalLight:uT,useLocalFestivalIncense,openCharacter:LG,
  saveLocalJewelSocket,jewelRecipeTable,nativeJewelRecipes:()=>Gr,Vu,pg,Eh,tx,app:Es,scene:()=>re,getWorld:()=>W,close:cl,start:Zi,An,normalizeDifficulty:Sn,
  settle:Pc,hideGameover:()=>ve('gameover'),arenaPrize:eB,openMailbox:C9,openPresets:k9,presetSnapshot:v9,
@@ -91,7 +91,304 @@ try {
     throw error;
   }
 
-  if (process.argv.includes("--jewel-recipes-only")) {
+  if (process.argv.includes("--battle-defaults-only")) {
+    const id="battle-defaults-test";
+    const defaults=key=>page.locator(`[data-battle-default="${key}"]`);
+    const control=key=>page.locator(`[data-battle-control="${key}"]`);
+    const openOptions=async()=>{
+      await page.evaluate(()=>window.__roTest.showOptions());
+      await page.locator('[data-opt-tab="game"]').click();
+    };
+    const start=async(saved)=>page.evaluate(async({id,saved})=>{
+      const t=window.__roTest;t.close();
+      await t.start(t.st(id),saved,t.An,"prontera");
+      const w=t.getWorld();await w.world3d.whenReady();
+      return [w.autoPick,w.autoChest];
+    },{id,saved});
+    await page.evaluate(id=>window.__roTest.make("swordsman",id),id);
+    await openOptions();
+    assert.equal(await defaults("autoPick").isChecked(),false);
+    assert.equal(await defaults("autoChest").isChecked(),false);
+    for(const key of ["autoPick","autoChest"]){
+      await page.locator(`label:has([data-battle-default="${key}"])`).click();
+      assert.equal(await defaults(key).isChecked(),true);
+    }
+    await page.locator("#opt-close").click();
+    assert.deepEqual(await start(),[true,true]);
+    assert.equal(await control("autoPick").getAttribute("aria-pressed"),"true");
+    assert.equal(await control("autoChest").getAttribute("aria-pressed"),"true");
+    await control("autoPick").click();
+    const saved=await page.evaluate(()=>window.__roTest.getWorld().snapshot());
+    assert.equal(saved.autoPick,undefined);
+    assert.equal(saved.autoChest,1);
+    assert.deepEqual(await start(saved),[false,true]);
+    await page.evaluate(()=>window.__roTest.close());
+    await page.reload({waitUntil:"domcontentloaded"});
+    await ready();
+    await page.setViewportSize({width:390,height:844});
+    await openOptions();
+    assert.equal(await defaults("autoPick").isChecked(),true);
+    assert.equal(await defaults("autoChest").isChecked(),true);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await page.locator("#opt-defaults").click();
+    assert.equal(await defaults("autoPick").isChecked(),false);
+    assert.equal(await defaults("autoChest").isChecked(),false);
+    await page.locator("#opt-close").click();
+    assert.deepEqual(await start(),[false,false]);
+    await page.evaluate(()=>window.__roTest.close());
+    assert.deepEqual(errors,[]);
+    report.battleDefaults={initialManual:true,explicitDefaultsApplied:true,resumePreserved:true,reloadPreserved:true,resetManual:true,mobileOverflow:false,pageErrors:errors};
+    await writeFile(new URL("standalone-battle-defaults-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: opt-in battle defaults, saved-run priority, browser reload and reset.",JSON.stringify(report.battleDefaults));
+    await context.close();
+  } else if (process.argv.includes("--stage-records-only")) {
+    const id="stage-records-test";
+    const open=async()=>page.evaluate(id=>{
+      const t=window.__roTest;
+      t.showStages(t.st(id),()=>{},{});
+      return {normal:t.We.findIndex(s=>s.id==="prontera"),story:t.We.findIndex(s=>s.story==="sunken_story"||s.id==="sunken_story")};
+    },id);
+    await page.evaluate(id=>window.__roTest.make("swordsman",id),id);
+    const entries=await open();
+    await page.locator(`#stg-list [data-i="${entries.normal}"]`).click();
+    const prontera=page.locator('[data-stage-record="prontera"]');
+    assert.equal(await prontera.locator(".muted").count(),1);
+    await page.locator("#stg-close").click();
+    // Isolated settlement fixtures through the production settlement function;
+    // these are not claims about actual player history.
+    const recorded=await page.evaluate(id=>{
+      const t=window.__roTest;
+      const result={time:91.7,level:5,kills:12,win:false,stage:"prontera",mvps:[],loot:[],cards:[],eggs:[],baseExp:0,jobExp:0,killsBy:{}};
+      t.Rw(t.st(id),result);
+      t.Rw(t.st(id),{...result,time:60,level:7,kills:20,win:true});
+      t.Rw(t.st(id),{...result,stage:"sunken_story"});
+      t.Rw(t.st(id),{...result,skipped:true,time:300,kills:99});
+      return t.st(id).record.standaloneStages;
+    },id);
+    assert.deepEqual(recorded.prontera,{runs:2,wins:1,bestTime:91,bestKills:20,bestLevel:7,totalTime:151,totalKills:32});
+    assert.equal(recorded.sunken_story.runs,1);
+    await page.reload({waitUntil:"domcontentloaded"});
+    await ready();
+    await page.setViewportSize({width:390,height:844});
+    await open();
+    await page.locator(`#stg-list [data-i="${entries.normal}"]`).click();
+    assert.equal(await prontera.locator(".muted").count(),0);
+    assert.match(await prontera.innerText(),/1:31/);
+    assert.match(await prontera.innerText(),/2:31/);
+    assert.match(await prontera.innerText(),/32/);
+    if(entries.story>=0){
+      await page.locator(`#stg-list [data-i="${entries.story}"]`).click();
+      const story=page.locator('[data-stage-record="sunken_story"]');
+      assert.equal(await story.count(),1);
+      assert.match(await story.innerText(),/1:31/);
+    }
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    assert.deepEqual(errors,[]);
+    await page.locator("#stg-close").click();
+    await page.evaluate(()=>document.getElementById("charselect").classList.remove("hidden"));
+    await page.locator("#save-export").click();
+    assert.match(await page.locator("#npc-text").innerText(),/(Stage records|個人關卡紀錄).*2/);
+    const download=page.waitForEvent("download");
+    await page.locator("#npc-options button").last().click();
+    const bytes=await readFile(await (await download).path());
+    const exported=JSON.parse(bytes);
+    const saved=exported.data["ro-survivors.characters.v1"].find(c=>c.id===id);
+    assert.deepEqual(saved.record.standaloneStages,recorded);
+    // Clear only the isolated browser fixture, then restore via the real import UI.
+    await page.evaluate(id=>{
+      const key="ro-survivors.characters.v1",characters=JSON.parse(localStorage.getItem(key));
+      delete characters.find(c=>c.id===id).record.standaloneStages;
+      localStorage.setItem(key,JSON.stringify(characters));
+    },id);
+    await page.locator("#save-import-file").setInputFiles({name:"stage-records.json",mimeType:"application/json",buffer:bytes});
+    await page.locator(".save-preview-overview").waitFor({state:"visible"});
+    assert.match(await page.locator("#npc-text").innerText(),/(Stage records|個人關卡紀錄).*2/);
+    const backup=page.waitForEvent("download");
+    await page.locator("#npc-options button").last().click();
+    const previous=JSON.parse(await readFile(await (await backup).path()));
+    assert.equal(previous.data["ro-survivors.characters.v1"].find(c=>c.id===id).record.standaloneStages,undefined);
+    const restored=await page.evaluate(id=>JSON.parse(localStorage.getItem("ro-survivors.characters.v1")).find(c=>c.id===id).record.standaloneStages,id);
+    assert.deepEqual(restored,recorded);
+    assert.deepEqual(errors,[]);
+    report.stageRecords={fixtureSettlements:recorded,reloaded:true,mobileOverflow:false,storyShown:entries.story>=0,saveRoundtrip:true,backupPreserved:true,pageErrors:errors};
+    await writeFile(new URL("standalone-stage-records-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: isolated stage settlement, distinct story record, persistent stage guide.",JSON.stringify(report.stageRecords));
+    await context.close();
+  } else if (process.argv.includes("--merchant-batch-only")) {
+    const initial=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("swordsman","merchant-batch");
+      const first=4003,second=4007,prize=94147,ore=1010;
+      t.saveStandaloneStash({...t.Pt(),kafra:1000000,cards:{[first]:120,[second]:4,[prize]:1},materials:{}});
+      t.openShop(()=>{},c.id);
+      return {first,second,prize,ore,firstPrice:t.Vd(first),secondPrice:t.Vd(second),orePrice:t.orePrice(ore),kafra:t.Pt().kafra};
+    });
+    const card=id=>page.locator(`#shop-items [data-card="${id}"]`);
+    const amount=page.locator("[data-card-sell-quantity]");
+    const action=key=>page.locator(`[data-card-sell-action="${key}"]`);
+    await page.locator('#shop-filters [data-f="cards"]').click();
+    assert.equal(await card(initial.prize).count(),0);
+    await card(initial.first).click();
+    assert.equal(await amount.inputValue(),"1");
+    await action("max").click();
+    assert.equal(await amount.inputValue(),"120");
+    await amount.fill("121");
+    await action("apply").click();
+    assert.equal(await amount.evaluate(el=>el.validity.valid),false);
+    await action("clear").click();
+    assert.equal(await amount.inputValue(),"0");
+    await amount.fill("100");
+    await action("apply").click();
+    assert.equal(await amount.inputValue(),"100");
+    await card(initial.second).click();
+    await action("max").click();
+    assert.equal(await amount.inputValue(),"4");
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.locator(".standalone-card-sale").evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    await page.locator("#shop-sell-btn").click();
+    await page.locator("#npc-options button").first().click();
+    assert.equal(await page.evaluate(()=>window.__roTest.Pt().cards[4003]),120);
+    await page.locator("#shop-sell-btn").click();
+    await page.locator("#npc-options button").last().click();
+    const sold=await page.evaluate(()=>window.__roTest.Pt());
+    assert.equal(sold.cards[initial.first],20);
+    assert.equal(sold.cards[initial.second],undefined);
+    assert.equal(sold.cards[initial.prize],1);
+    assert.equal(sold.kafra,initial.kafra+100*initial.firstPrice+4*initial.secondPrice);
+    await page.locator('#shop [data-shop="buy"]').click();
+    await page.locator(`[data-ore="${initial.ore}"][data-n="100"]`).click();
+    const bought=await page.evaluate(()=>window.__roTest.Pt());
+    assert.equal(bought.materials[initial.ore],100);
+    assert.equal(bought.kafra,sold.kafra-100*initial.orePrice);
+    assert.deepEqual(errors,[]);
+    report.merchantBatch={sold:104,remaining:20,protectedPrize:1,oreBought:100,exactPrice:true,cancelPreserved:true,invalidQuantityRejected:true,mobileOverflow:false,pageErrors:errors};
+    await writeFile(new URL("standalone-merchant-batch-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: merchant batch card sale and ore purchase.",JSON.stringify(report.merchantBatch));
+    await context.close();
+  } else if (process.argv.includes("--collection-batch-only")) {
+    const initial=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("swordsman","collection-batch");
+      const price=t.createStandaloneCollectionStore(t.collectionAdapters).catalog(c.id).cards.find(row=>row.id===4003).price;
+      t.saveStandaloneStash({...t.Pt(),kafra:price*6,cards:{}});
+      t.showArmorer(c.id);
+      return {price,id:c.id};
+    });
+    await page.locator("[data-standalone-collection]").click();
+    await page.locator('[data-sc-category="card"]').click();
+    const select=page.locator("[data-sc-quantity]"),button=page.locator('[data-sc-buy="4003"]');
+    await select.selectOption("5");
+    assert.match(await button.innerText(),/×5/);
+    assert.equal(Number((await button.innerText()).split("·").at(-1).replace(/[^0-9]/g,"")),initial.price*5);
+    await select.selectOption("10");
+    assert.equal(await button.isDisabled(),true);
+    await page.locator('[data-sc-filter="affordable"]').click();
+    assert.equal(await button.count(),0);
+    await page.locator('[data-sc-filter="affordable"]').click();
+    await select.selectOption("5");
+    await page.locator("[data-sc-search]").fill("4003");
+    await button.click();
+    const bought=await page.evaluate(()=>window.__roTest.Pt());
+    assert.equal(bought.cards[4003],5);
+    assert.equal(bought.kafra,initial.price);
+    assert.equal(await button.isDisabled(),true);
+    await select.selectOption("1");
+    await button.click();
+    const final=await page.evaluate(()=>window.__roTest.Pt());
+    assert.equal(final.cards[4003],6);
+    assert.equal(final.kafra,0);
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.locator(".standalone-collection").evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    await page.locator('[data-sc-category="gear"]').click();
+    assert.equal(await select.count(),0);
+    assert.deepEqual(errors,[]);
+    report.collectionBatch={quantity:6,unitPrice:initial.price,exactCosts:true,mobileOverflow:false,pageErrors:errors};
+    await writeFile(new URL("standalone-collection-batch-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: bulk card purchase, affordability filter, exact charges, single purchase and mobile layout.",JSON.stringify(report.collectionBatch));
+    await context.close();
+  } else if (process.argv.includes("--jewel-batch-only")) {
+    const id=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("knight","jewel-batch");
+      t.saveStandaloneStash({...t.Pt(),dust:10300,kafra:103000,jewels:{}});
+      t.QU(c.id,()=>{});
+      return c.id;
+    });
+    await page.locator('#jw-tabs [data-tab="craft"]').click();
+    await page.locator('#jw-content [data-col="r"]').click();
+    await page.locator('#jw-content [data-jewel-job="knight"]').click();
+    await page.locator('#jw-content [data-what="brandish_spear"]').click();
+    const before=await page.evaluate(()=>window.__roTest.Pt());
+    await page.locator('[data-craft-count="100"]').first().click();
+    assert.match(await page.locator('#jw-go').innerText(),/100/);
+    await page.locator('#jw-go').click();
+    await page.locator('[data-jewel-batch-result]').waitFor({state:"visible"});
+    const batch=await page.evaluate(()=>{
+      const t=window.__roTest,s=t.Pt();
+      return {dust:s.dust,kafra:s.kafra,jewels:s.jewels,qualities:[...document.querySelectorAll("[data-batch-quality]")].map(el=>[Number(el.dataset.batchQuality),Number(el.textContent.split("×").at(-1))])};
+    });
+    assert.equal(batch.dust,before.dust-10000);
+    assert.equal(batch.kafra,before.kafra-100000);
+    assert.equal(Object.values(batch.jewels).reduce((a,b)=>a+b,0),100);
+    assert.equal(batch.qualities.reduce((a,[,b])=>a+b,0),100);
+    for(const [quality,count] of batch.qualities) assert.equal(batch.jewels["r.brandish_spear."+quality],count);
+    assert.equal(await page.locator('[data-craft-count="100"]').first().isDisabled(),true);
+    assert.equal(await page.locator('#jw-go').isDisabled(),true);
+    await page.locator('[data-craft-count="3"]').click();
+    await page.locator('#jw-go').click();
+    await page.locator('[data-jewel-batch-result]').waitFor({state:"visible"});
+    const final=await page.evaluate(()=>window.__roTest.Pt());
+    assert.equal(final.dust,0);
+    assert.equal(final.kafra,0);
+    assert.equal(Object.values(final.jewels).reduce((a,b)=>a+b,0),103);
+    assert.equal(await page.locator('#jw-go').isDisabled(),true);
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.locator("[data-jewel-batch]").evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    await page.locator("#jw-close").click();
+    await page.reload({waitUntil:"domcontentloaded"});await ready();
+    const persisted=await page.evaluate(()=>window.__roTest.Pt());
+    assert.deepEqual(persisted.jewels,final.jewels);
+    assert.equal(persisted.dust,0);
+    assert.equal(persisted.kafra,0);
+    assert.deepEqual(errors,[]);
+    report.jewelBatch={id,count:103,firstBatch:batch.qualities,exactCosts:true,persisted:true,mobileOverflow:false,pageErrors:errors};
+    await writeFile(new URL("standalone-jewel-batch-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: batch crafting, exact costs, quality display, max, mobile layout and persistence.",JSON.stringify(report.jewelBatch));
+    await context.close();
+  } else if (process.argv.includes("--jewel-break-quantity-only")) {
+    await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("knight","jewel-break-quantity");
+      t.saveStandaloneStash({...t.Pt(),dust:0,kafra:500,jewels:{"g.str.0":8,"r.brandish_spear.4":5}});
+      t.QU(c.id,()=>{});
+    });
+    await page.setViewportSize({width:390,height:844});
+    await page.locator('#jw-tabs [data-tab="break"]').click();
+    await page.locator('#jw-content [data-color="all"]').click();
+    await page.locator('#jw-grid [data-key="g.str.0"]').click();
+    await page.locator('#jw-grid [data-key="r.brandish_spear.4"]').click();
+    const green=page.locator('[data-break-count="g.str.0"]'),red=page.locator('[data-break-count="r.brandish_spear.4"]');
+    assert.equal(await green.inputValue(),"8");
+    assert.equal(await red.inputValue(),"5");
+    await green.fill("2");await green.dispatchEvent("change");
+    await red.fill("1");await red.dispatchEvent("change");
+    await page.locator('#jw-content [data-color="g"]').click();
+    assert.equal(await green.inputValue(),"2");
+    assert.equal(await red.inputValue(),"1");
+    assert.equal(await page.locator(".jw-break-selection").evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    await page.locator('#jw-go').click();
+    await page.locator('#npc-options button').first().click();
+    assert.deepEqual(await page.evaluate(()=>window.__roTest.Pt().jewels),{"g.str.0":8,"r.brandish_spear.4":5});
+    await page.locator('#jw-go').click();
+    await page.locator('#npc-options button').last().click();
+    await page.locator('#jw-content .ref-result.ok').waitFor({state:"visible"});
+    const final=await page.evaluate(()=>window.__roTest.Pt());
+    assert.deepEqual(final.jewels,{"g.str.0":6,"r.brandish_spear.4":4});
+    assert.equal(final.dust,200);
+    assert.equal(final.kafra,500);
+    assert.equal(await page.locator("[data-break-count]").count(),0);
+    assert.deepEqual(errors,[]);
+    report.jewelBreak={removed:3,dust:final.dust,remaining:final.jewels,mobileOverflow:false,cancelPreserved:true,pageErrors:errors};
+    await writeFile(new URL("standalone-jewel-break-quantity-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: mobile exact quantities, cross-filter selection, cancel, confirmation and dust.",JSON.stringify(report.jewelBreak));
+    await context.close();
+  } else if (process.argv.includes("--jewel-recipes-only")) {
     const integrated=await page.evaluate(async()=>{
       const t=window.__roTest, table=t.jewelRecipeTable(), native=t.nativeJewelRecipes();
       const extensions=Object.entries(table).filter(([job])=>!Object.hasOwn(native,job));
@@ -682,9 +979,50 @@ try {
       return {id:c.id};
     });
     await page.locator("[data-standalone-collection]").click();
-    const rows=page.locator("[data-sc-buy]");
+    const rows=page.locator("[data-sc-entry]:not([hidden]) [data-sc-buy]");
     const total=await rows.count();
     assert.ok(total>1);
+    const originalOrder=await rows.evaluateAll(buttons=>buttons.map(button=>button.dataset.scBuy));
+    const gearPreview=await page.evaluate(id=>{
+      const t=window.__roTest, c=t.st(id);
+      const offers=t.createStandaloneCollectionStore(t.collectionAdapters).catalog(id).gear;
+      return offers.map(offer=>{
+        const row=document.querySelector(`[data-sc-buy="${offer.id}"]`).closest("[data-sc-entry]");
+        const expected=t.Ri(offer.prototype).map(b=>b.text(1)).filter(s=>typeof s==="string"&&s.trim()).join(" · ");
+        const actual=row.querySelector("[data-sc-bonuses]")?.textContent??"";
+        return actual===expected && row.querySelector("[data-sc-score]")?.textContent==="GS "+t.collectionAdapters.formatAmount(t.Xo(offer.prototype,c.promotion??c.job));
+      });
+    },initial.id);
+    assert.equal(gearPreview.length,total);
+    assert.ok(gearPreview.every(Boolean));
+    const prices=()=>rows.evaluateAll(buttons=>buttons.map(button=>Number(button.textContent.split("·").at(-1).replace(/[^0-9]/g,""))));
+    await page.locator("[data-sc-sort]").selectOption("price-asc");
+    const ascending=await prices();
+    assert.deepEqual(ascending,[...ascending].sort((a,b)=>a-b));
+    await page.locator("[data-sc-sort]").selectOption("price-desc");
+    assert.deepEqual(await prices(),[...ascending].reverse());
+    await page.locator("[data-sc-sort]").selectOption("default");
+    assert.deepEqual(await rows.evaluateAll(buttons=>buttons.map(button=>button.dataset.scBuy)),originalOrder);
+    const search=page.locator("[data-sc-search]");
+    const composition=await search.evaluate(input=>{
+      input.focus();
+      input.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));
+      input.value="沒有符合的物品";
+      input.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:true}));
+      const during=document.querySelectorAll("[data-sc-entry]:not([hidden])").length;
+      input.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true,data:input.value}));
+      return {during,after:document.querySelectorAll("[data-sc-entry]:not([hidden])").length,
+        same:document.querySelector("[data-sc-search]")===input,focus:document.activeElement===input};
+    });
+    assert.deepEqual(composition,{during:total,after:0,same:true,focus:true});
+    assert.equal(await page.locator("[data-sc-empty]").isVisible(),true);
+    assert.equal(await page.locator("[data-sc-count]").textContent(),"0");
+    await search.fill("");
+    assert.equal(await rows.count(),total);
+    assert.equal(await page.locator("[data-sc-empty]").isVisible(),false);
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.locator(".standalone-collection").evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    await page.setViewportSize({width:1280,height:900});
     await page.evaluate(()=>{const t=window.__roTest;t.saveStandaloneStash({...t.Pt(),kafra:0});});
     await page.locator('[data-sc-filter="affordable"]').click();
     assert.equal(await rows.count(),0);
@@ -705,6 +1043,18 @@ try {
     await page.locator('[data-sc-filter="unowned"]').click();
     assert.equal(await rows.count(),1);
     await page.locator('[data-sc-category="card"]').click();
+    const cardPreview=await page.evaluate(id=>{
+      const t=window.__roTest,c=t.st(id);
+      return t.createStandaloneCollectionStore(t.collectionAdapters).catalog(id).cards.map(offer=>{
+        const row=document.querySelector(`[data-sc-buy="${offer.id}"]`).closest("[data-sc-entry]");
+        const expected=t.Zt[offer.id].bonuses.map(b=>b.text(1)).filter(s=>typeof s==="string"&&s.trim()).join(" · ");
+        return (row.querySelector("[data-sc-bonuses]")?.textContent??"")===expected
+          && row.querySelector("[data-sc-score]")?.textContent==="GS "+t.collectionAdapters.formatAmount(t.Wl(offer.id,c.promotion??c.job))
+          && row.querySelector("img")?.getAttribute("src")===(t.Ca(offer.id)??"");
+      });
+    },initial.id);
+    assert.equal(cardPreview.length,5);
+    assert.ok(cardPreview.every(Boolean));
     await page.locator("[data-sc-search]").fill("4003");
     assert.equal(await rows.count(),1);
     await rows.first().click();
@@ -748,7 +1098,7 @@ try {
     assert.equal(restored.cards,before.cards);
     assert.ok(restored.equipped.includes(before.gear));
     assert.deepEqual(errors,[]);
-    report.shopSave={total,weaponCount,gear:id,card:4003,backupKafra:5,restoredKafra:restored.kafra,pageErrors:errors};
+    report.shopSave={total,weaponCount,gear:id,card:4003,backupKafra:5,restoredKafra:restored.kafra,composition,sorting:true,nativeGearPreviews:gearPreview.length,nativeCardPreviews:cardPreview.length,mobileOverflow:false,pageErrors:errors};
     await writeFile(new URL("standalone-shop-save-browser.json",results),JSON.stringify(report,null,2));
     console.log("Passed: collection filters, purchases, equipment, export, backup, import.",JSON.stringify(report.shopSave));
     await context.close();
@@ -1032,7 +1382,7 @@ try {
   const searchableId=await page.locator("[data-sc-buy]").first().getAttribute("data-sc-buy");
   assert.ok(searchableId);
   await page.locator("[data-sc-search]").fill(searchableId);
-  assert.equal(await page.locator("[data-sc-buy]").count(),1);
+  assert.equal(await page.locator("[data-sc-entry]:not([hidden]) [data-sc-buy]").count(),1);
   await page.locator("[data-sc-search]").fill("");
   await page.screenshot({path:fileURLToPath(new URL('collection-desktop.png',results))});
   await page.setViewportSize({width:390,height:844});
