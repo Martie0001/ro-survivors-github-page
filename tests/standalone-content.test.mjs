@@ -1,12 +1,98 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {readSave, describeStandaloneSave} from "../ro-survivors-frontend-2026-12-02/save-transfer.js";
+import {readSave, describeStandaloneSave, replaceStandaloneProgress} from "../ro-survivors-frontend-2026-12-02/save-transfer.js";
 import {
   createStandaloneCollectionStore, showStandaloneCollection,
   STANDALONE_GEAR_IDS, STANDALONE_CARD_IDS, createStandaloneArenaMailbox,
   createStandalonePresetStore, validStandalonePresets,
-  getStandaloneStageRecord, recordStandaloneStageRun,
+  getStandaloneStageRecord, recordStandaloneStageRun, listStandaloneStageRecords, persistStandaloneSettlement,
 } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
+
+test("settlement writes restore the exact earlier values if any write or checkpoint removal fails", () => {
+  const entries=[
+    {key:"account",value:"new account"},{key:"characters",value:"new characters"},
+    {key:"achievements",value:"new achievements"},{key:"pets",value:"new pets"},
+    {key:"run",value:null},
+  ];
+  const old=new Map([["account","old account"],["characters","old characters"],["run","old run"]]);
+  for(const failure of entries.map(row=>row.key)){
+    const data=new Map(old);
+    let blocked=true;
+    const store={
+      getItem:key=>data.get(key)??null,
+      setItem(key,value){if(blocked&&key===failure)throw Error("quota");data.set(key,value)},
+      removeItem(key){if(blocked&&key===failure)throw Error("quota");data.delete(key)},
+    };
+    assert.throws(()=>persistStandaloneSettlement(store,entries),error=>error.rollbackFailed===false);
+    assert.deepEqual(data,old);
+    blocked=false;
+    persistStandaloneSettlement(store,entries);
+    for(const row of entries)assert.equal(store.getItem(row.key),row.value);
+  }
+});
+test("settlement refuses to report a recoverable failure when rollback itself fails", () => {
+  const data=new Map([["account","old account"],["characters","old characters"]]);
+  const storage={getItem:key=>data.get(key)??null,setItem(key,value){
+    if(key==="characters"||value==="old account")throw Error("quota");
+    data.set(key,value);
+  },removeItem:key=>data.delete(key)};
+  assert.throws(()=>persistStandaloneSettlement(storage,[{key:"account",value:"new account"},{key:"characters",value:"new chars"}]),error=>error.rollbackFailed===true);
+});
+test("save import updates every progression key and leaves unrelated storage untouched", () => {
+  const previous = new Map([["account", '{"old":true}'], ["characters", '[1]'], ["run", '{"active":true}']]);
+  const state = new Map([...previous, ["settings", "keep"]]);
+  const storage = {
+    getItem: key => state.get(key) ?? null,
+    setItem: (key, value) => state.set(key, value),
+    removeItem: key => state.delete(key),
+  };
+  replaceStandaloneProgress(storage, previous, { account: { new: true }, characters: [2], next: { v: 1 } });
+  assert.deepEqual(state, new Map([
+    ["settings", "keep"], ["account", '{"new":true}'], ["characters", "[2]"], ["next", '{"v":1}'],
+  ]));
+});
+
+test("save import rolls back quota failures and rejected no-op writes without losing old progress", () => {
+  const previous = new Map([["account", '{"old":true}'], ["characters", '[1]'], ["run", '{"active":true}']]);
+  const data = { account: { new: true }, characters: [2], next: { v: 1 } };
+  for (const [operation, key] of [["remove", "run"], ["set", "characters"],
+      ["silent-remove", "account"], ["silent-set", "next"]]) {
+    const state = new Map(previous);
+    const storage = {
+      getItem: k => state.get(k) ?? null,
+      setItem(k, v) {
+        if (operation === "set" && k === key && v === "[2]") throw Error("quota");
+        if (operation === "silent-set" && k === key) return;
+        state.set(k, v);
+      },
+      removeItem(k) {
+        if (operation === "remove" && k === key) throw Error("quota");
+        if (operation === "silent-remove" && k === key) return;
+        state.delete(k);
+      },
+    };
+    assert.throws(() => replaceStandaloneProgress(storage, previous, data),
+      error => error.rollbackFailed === false, operation);
+    assert.deepEqual(state, previous, operation);
+  }
+});
+
+test("save import explicitly flags storage that cannot be rolled back", () => {
+  const previous = new Map([["account", '{"old":true}'], ["characters", "[1]"]]);
+  const state = new Map(previous);
+  const storage = {
+    getItem: key => state.get(key) ?? null,
+    setItem(key, value) {
+      if (key === "characters" && value === "[2]") throw Error("quota");
+      if (key === "account" && value === '{"old":true}') throw Error("rollback quota");
+      state.set(key, value);
+    },
+    removeItem: key => state.delete(key),
+  };
+  assert.throws(() => replaceStandaloneProgress(storage, previous, {account:{new:true},characters:[2]}),
+    error => error.rollbackFailed === true);
+  assert.notDeepEqual(state, previous);
+});
 
 test("local stage records start at the first settlement and separate stages and characters", () => {
   const character={id:"hero",record:{runs:100,totalKills:900}};
@@ -32,6 +118,20 @@ test("local stage records ignore skipped, developer and malformed settlements", 
   character.record.standaloneStages={prontera:{runs:2,wins:3}};
   assert.equal(getStandaloneStageRecord(character,"prontera"),null);
   assert.equal(recordStandaloneStageRun(character,result).runs,1);
+});
+test("local character comparison uses only recorded stages, excludes developer and sorts by best kills", () => {
+  const a={id:"a",name:"Alpha",record:{}}, b={id:"b",name:"Beta",record:{}};
+  const legacy={id:"c",name:"Legacy",record:{runs:50}};
+  const result={stage:"prontera",time:80,level:5,kills:20,win:false};
+  recordStandaloneStageRun(a,result);
+  recordStandaloneStageRun(b,{...result,kills:30,win:true});
+  recordStandaloneStageRun(a,{...result,stage:"sunken_story",kills:99});
+  const dev={...b,id:"dev"}, malformed={id:"bad",name:"Bad",record:{standaloneStages:{prontera:{runs:1}}}};
+  const before=JSON.stringify([a,b,legacy]);
+  assert.deepEqual(listStandaloneStageRecords([a,b,legacy,dev,malformed],"prontera").map(r=>[r.id,r.bestKills,r.wins]),[["b",30,1],["a",20,0]]);
+  assert.deepEqual(listStandaloneStageRecords([a,b,legacy],"sunken_story").map(r=>r.id),["a"]);
+  assert.deepEqual(listStandaloneStageRecords([legacy],"prontera"),[]);
+  assert.equal(JSON.stringify([a,b,legacy]),before);
 });
 test("save transfer preserves stage records, accepts legacy saves and rejects malformed records", () => {
   const key="ro-survivors.characters.v1";
@@ -180,7 +280,7 @@ test("only the reviewed gear and five cards are offered, without pet or dye clai
   assert.equal(typeof f.store.claimDye, "undefined");
   assert.equal("pet" in f.store.catalog("hero"), false);
   assert.equal("dyes" in f.store.catalog("hero"), false);
-  assert.deepEqual(Object.keys(f.store).sort(), ["buyCard", "buyGear", "catalog"]);
+  assert.deepEqual(Object.keys(f.store).sort(), ["buyCard", "buyGear", "buyMissing", "catalog"]);
   assert.equal(f.commits(), 0);
 });
 
@@ -242,6 +342,51 @@ test("invalid, insufficient and overflowing card batches never partly commit", (
   f.replace({...f.read(),cards:{4003:Number.MAX_SAFE_INTEGER-1}});
   fails(()=>f.store.buyCard("hero",4003,2),"overflow");
   assert.equal(f.commits(),0);
+});
+
+test("missing collection purchases commit once and never duplicate owned or fitted items", () => {
+  const f=fixture({}, {inventory:[{uid:"existing",itemId:2301,cards:[4143]}]});
+  assert.deepEqual(f.store.buyMissing("hero","gear",[5038,1118],200),{kind:"gear",quantity:2,price:200});
+  assert.deepEqual(f.read().inventory.slice(1).map(item=>item.itemId),[5038,1118]);
+  fails(()=>f.store.buyMissing("hero","gear",[5038],100),"changed");
+  fails(()=>f.store.buyMissing("hero","card",[4003],300),"changed");
+  fails(()=>f.store.buyMissing("hero","card",[4143],300),"changed");
+  assert.deepEqual(f.store.buyMissing("hero","card",[4007,4085],600),{kind:"card",quantity:2,price:600});
+  assert.equal(f.read().kafra,9200);
+  assert.equal(f.read().cards[4007],1);
+  assert.equal(f.read().cards[4085],1);
+  assert.equal(f.commits(),2);
+});
+
+test("missing collection batch rejects stale totals, duplicates, insufficient funds and duplicate UIDs without partial writes", () => {
+  const f=fixture(), before=structuredClone(f.read());
+  fails(()=>f.store.buyMissing("hero","gear",[5038,1118],100),"changed");
+  fails(()=>f.store.buyMissing("hero","gear",[5038,5038],200),"invalid");
+  fails(()=>f.store.buyMissing("hero","gear",[5038,1101],200),"invalid");
+  assert.deepEqual(f.read(),before);
+  f.replace({...before,kafra:100});
+  fails(()=>f.store.buyMissing("hero","gear",[5038,1118],200),"funds");
+  assert.equal(f.commits(),0);
+  const collision=fixture({makeItem:()=>({uid:"same"})});
+  const original=structuredClone(collision.read());
+  fails(()=>collision.store.buyMissing("hero","gear",[5038,1118],200),"invalid");
+  assert.deepEqual(collision.read(),original);
+  assert.equal(collision.commits(),0);
+});
+
+test("missing-item confirmation detects individual price changes even when the total stays the same", () => {
+  const sells = new Map([[5038,20],[1118,20]]);
+  const f = fixture({gearSellPrice:item=>sells.get(item.itemId)??20});
+  const initial = structuredClone(f.read());
+  sells.set(5038,18);
+  sells.set(1118,22);
+  fails(()=>f.store.buyMissing("hero","gear",[5038,1118],200,[100,100]),"changed");
+  fails(()=>f.store.buyMissing("hero","gear",[5038,1118],200,[90]),"invalid");
+  assert.deepEqual(f.read(),initial);
+  assert.equal(f.commits(),0);
+  assert.deepEqual(f.store.buyMissing("hero","gear",[5038,1118],200,[90,110]),
+    {kind:"gear",quantity:2,price:200});
+  assert.equal(f.commits(),1);
 });
 
 test("both paid categories have a 60 point floor", () => {
@@ -378,13 +523,13 @@ test("synchronous adapter contract rejects async item factories", () => {
 });
 
 function dialogFixture(f, presentation = {}) {
-  let latest, categories = [], purchases = [], rows = [], input, sorter, count, empty, removed = 0, renders = 0;
+  let latest, categories = [], purchases = [], rows = [], input, sorter, count, empty, batch, removed = 0, renders = 0;
   const wrapper = { scrollTop: 0, remove() { removed++; } };
   const root = {
     querySelectorAll: (selector) => selector === "[data-sc-category]" ? categories
       : selector === "[data-sc-buy]" ? purchases : selector === "[data-sc-entry]" ? rows : [],
     querySelector: (selector) => ({".standalone-collection": wrapper, "[data-sc-search]": input,
-      "[data-sc-sort]": sorter, "[data-sc-count]": count, "[data-sc-empty]": empty})[selector],
+      "[data-sc-sort]": sorter, "[data-sc-count]": count, "[data-sc-empty]": empty, "[data-sc-batch]": batch})[selector],
   };
   let backs = 0;
   const view = showStandaloneCollection({
@@ -405,6 +550,7 @@ function dialogFixture(f, presentation = {}) {
       input = html.includes("data-sc-search") ? { value: "", selectionStart: 0, focus() {}, setSelectionRange() {},
         addEventListener(name, handler) { this["on" + name] = handler; } } : null;
       sorter = { value: "default", focus() {} };
+      batch = html.includes("data-sc-batch") ? {} : null;
       count = { textContent: String(rows.filter(row=>!row.hidden).length) };
       empty = { hidden: rows.some(row=>!row.hidden) };
     },
@@ -413,8 +559,46 @@ function dialogFixture(f, presentation = {}) {
   return { view, latest: () => latest, category: (id) => categories.find((entry) => entry.dataset.scCategory === id),
     purchase: (id) => purchases.find((entry) => entry.dataset.scBuy === String(id)), input: () => input,
     backs: () => backs, removed: () => removed, renders: () => renders,
-    rows: () => rows, sorter: () => sorter, count: () => count, empty: () => empty };
+    rows: () => rows, sorter: () => sorter, count: () => count, empty: () => empty, batch: () => batch };
 }
+
+test("batch purchase preview follows search, supports cancel and commits only on confirm", () => {
+  const f=fixture(), dialog=dialogFixture(f);
+  dialog.input().value="5038";
+  dialog.input().oninput();
+  dialog.batch().onclick();
+  assert.match(dialog.latest().html,/每種購買 1 件/);
+  assert.match(dialog.latest().html,/總價: 100/);
+  assert.equal(f.commits(),0);
+  dialog.latest().options[1].run();
+  assert.equal(f.commits(),0);
+  dialog.batch().onclick();
+  dialog.latest().options[0].run();
+  assert.equal(f.commits(),1);
+  assert.equal(f.read().inventory.at(-1).itemId,5038);
+  dialog.batch().onclick();
+  assert.match(dialog.latest().html,/沒有符合條件/);
+  assert.equal(f.commits(),1);
+});
+
+test("batch purchase previews an affordable subset in current order and never charges skipped items", () => {
+  const f=fixture({}, {kafra:150});
+  const dialog=dialogFixture(f);
+  dialog.batch().onclick();
+  assert.match(dialog.latest().html,/預算內部分購買/);
+  assert.match(dialog.latest().html,/因點數不足，略過 75 件物品/);
+  assert.match(dialog.latest().html,/總價: 100/);
+  assert.equal((dialog.latest().html.match(/<li>/g)??[]).length,1);
+  assert.equal(f.commits(),0);
+  dialog.latest().options[1].run();
+  assert.equal(f.commits(),0);
+  dialog.batch().onclick();
+  dialog.latest().options[0].run();
+  assert.equal(f.commits(),1);
+  assert.equal(f.read().kafra,50);
+  assert.equal(f.read().inventory.length,2);
+  assert.equal(f.read().inventory.at(-1).itemId,5038);
+});
 
 test("collection contents own their scrolling wrapper and image/text row layouts, and Back cleans up", () => {
   const f = fixture(), dialog = dialogFixture(f);

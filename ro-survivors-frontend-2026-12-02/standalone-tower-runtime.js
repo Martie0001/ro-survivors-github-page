@@ -39,6 +39,17 @@ export function createStandaloneTowerRuntime({
   const safely = (operation, work, fallback = false) => {
     try { return work(); } catch (error) { onError(error, operation); return fallback; }
   };
+  // Preserve the exact cleared-floor build and score if storage is temporarily
+  // unavailable. Later floors cannot be credited before an earlier one.
+  const pendingFloors = new Map();
+  const flushFloors = () => {
+    for (const [floor, entry] of pendingFloors) {
+      const result = safely("clearFloor", () => store.clearFloor(characterId, started.run, floor, entry.points, entry.preset));
+      if (!result) return false;
+      pendingFloors.delete(floor);
+    }
+    return true;
+  };
   const runtime = {
     local: true,
     online: false,
@@ -55,6 +66,7 @@ export function createStandaloneTowerRuntime({
     restored() { restoring = false; return runtime.checkpoint(); },
     checkpoint(cut = game?.endless?.resumeTick()) {
       if (!persistable() || game.endless.floors || game.player.dead || game.endless.state === "done") return false;
+      if (!flushFloors()) return false;
       return safely("checkpoint", () => {
         const tower = game.endless;
         const score = tower.state === "fight" ? tower.score - tower.waveScore : tower.score;
@@ -66,22 +78,25 @@ export function createStandaloneTowerRuntime({
     },
     clearFloor(floor, points) {
       if (!persistable()) return false;
-      return safely("clearFloor", () => {
-        const tower = game.endless;
-        return store.clearFloor(characterId, started.run, floor, points, {
-          score: tower.score,
-          ...(tower.floors ? {
-            deity: game.runItems.slots.get("deity")?.item ?? null,
-            cards: structuredClone(tower.build),
-          } : {}),
-        });
-      });
+      const tower = game.endless;
+      if (!pendingFloors.has(floor)) pendingFloors.set(floor, { points, preset: {
+        score: tower.score,
+        ...(tower.floors ? {
+          deity: game.runItems.slots.get("deity")?.item ?? null,
+          cards: structuredClone(tower.build),
+        } : {}),
+      } });
+      return flushFloors();
     },
     finishNow(claim) {
-      stop(); closed = true;
-      return safely("finish", () => store.finish(
+      if (!flushFloors()) return null;
+      const result = safely("finish", () => store.finish(
         characterId, started.run, claim?.score ?? game?.endless?.score ?? 0,
       ), null);
+      // A failed write leaves the game open for retry; do not silently disable
+      // its existing checkpoint timer before the session is actually saved.
+      if (result) { closed = true; stop(); }
+      return result;
     },
     finish(claim) { return Promise.resolve(runtime.finishNow(claim)); },
     suspendNow(claim, cut) {

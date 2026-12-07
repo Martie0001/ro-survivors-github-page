@@ -57,6 +57,14 @@
   font: inherit;
   font-size: max(16px, 1em);
 }
+.standalone-collection [data-sc-custom-quantity] {
+  box-sizing: border-box;
+  width: 72px;
+  min-height: 36px;
+  font: inherit;
+  font-size: max(16px, 1em);
+}
+.standalone-collection li { overflow-wrap: anywhere; }
 .standalone-collection .sc-count {
   margin: 6px 0;
 }
@@ -88,6 +96,53 @@
 .standalone-collection .sc-item-row .ore-buy .ro-btn {
   min-height: 36px;
   margin: 0;
+}
+/* Character records read from existing local saves. */
+.stage-local-compare { display: grid; gap: 5px; margin: 6px 0; }
+.stage-compare-row {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--ro-border);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.stage-compare-row.active { border-color: var(--ro-blue-3); }
+.stage-compare-row span { font-size: .9em; }
+/* Local festival quick-open rewards. */
+#festival .gc-ball-btns { flex-wrap: wrap; }
+#festival .festival-batch-result {
+  display: grid;
+  gap: 5px;
+  max-height: 260px;
+  overflow: auto;
+  text-align: left;
+}
+#festival .festival-batch-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0,1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+#festival .festival-batch-row img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+#festival .festival-batch-row span { overflow-wrap: anywhere; }
+#festival .festival-craft-quantity {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+#festival .festival-craft-quantity input {
+  box-sizing: border-box;
+  width: 72px;
+  min-height: 36px;
+  font: inherit;
+  font-size: max(16px, 1em);
 }
 /* Local merchant card quantities. */
 .standalone-card-sale {

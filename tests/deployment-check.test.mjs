@@ -27,7 +27,7 @@ function fixture(run){
     const data=Buffer.from(JSON.stringify(entries)).toString("base64");
     writeFileSync(join(root,"sw.js"),`const SHELL = 'ro-shell-${hash.digest("hex").slice(0,12)}';\nconst PRECACHE = JSON.parse(atob('${data}'));\n`);
   };
-  const check=()=>spawnSync("python3",[fileURLToPath(new URL("../scripts/check-deployment.py",import.meta.url)),"--root",root],{encoding:"utf8"});
+  const check=()=>spawnSync(process.env.PYTHON_PATH??"python3",[fileURLToPath(new URL("../scripts/check-deployment.py",import.meta.url)),"--root",root],{encoding:"utf8"});
   cache();
   try{run({root,cache,check,paths:Object.keys(files)});}finally{rmSync(root,{recursive:true,force:true});}
 }

@@ -12,9 +12,9 @@ function extract(source,start,end){
 }
 // Execute the actual shipped functions with isolated storage, fixture item
 // IDs and deterministic RNG. These are not live server odds or game runs.
-function fixture({rolls=[.5,0],standalone=true}={}){
+function fixture({rolls=[.5,0],standalone=true,balls=9}={}){
   const key="ro-survivors.account.v1",cosmeticKey="ro-survivors.cosmetics.v1";
-  const original={inventory:[],cards:{},materials:{1:9,4:12,7:2},unlocks:[],kafra:25};
+  const original={inventory:[],cards:{},materials:{1:balls,4:12,7:2},unlocks:[],kafra:25};
   const data=new Map([[key,JSON.stringify(original)],[cosmeticKey,JSON.stringify({owned:[5364],worn:{}})]]);
   let fail=false,lit=true,writes=0;
   const ds={getItem:k=>data.get(k)??null,setItem(k,v){if(fail&&k===key)throw Error("quota");data.set(k,v);writes++}};
@@ -31,6 +31,24 @@ test("festival ball, cosmetic, duplicate fragment and card share one account wri
   assert.deepEqual(f.owned(),[5364,5312]);
   f.context.saveStandaloneStash({...f.context.Pt(),kafra:30});
   assert.deepEqual(f.owned(),[5364,5312]);assert.equal(f.account().kafra,30);
+});
+test("festival quick-open uses each existing roll and one account write",()=>{
+  const f=fixture({balls:105,rolls:[.5,0,0,0,...Array.from({length:98},()=>[.5,0]).flat()]});
+  const r=f.context.openLocalFestivalBalls(0,100);
+  assert.equal(r.got.length,100);
+  assert.equal(f.writes(),1);
+  assert.equal(f.account().materials[1],5);
+  assert.equal(f.account().materials[4],110);
+  assert.equal(f.account().cards[10],1);
+  assert.deepEqual(f.account().standaloneFestivalCosmetics,[5312]);
+  const before=f.account();
+  for(const count of [6,101,0,-1,1.5])assert.throws(()=>f.context.openLocalFestivalBalls(0,count));
+  assert.deepEqual(f.account(),before);
+  assert.equal(f.writes(),1);
+  const g=fixture({balls:100});g.fail(true);
+  assert.throws(()=>g.context.openLocalFestivalBalls(0,100));
+  assert.equal(g.account().materials[1],100);
+  assert.equal(g.writes(),0);
 });
 test("failed ball and craft writes retain all original rewards and materials",()=>{
   const f=fixture();const original=f.account();

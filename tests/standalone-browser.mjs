@@ -37,7 +37,8 @@ window.__roTest={
  showArmorer:VU,openCollection,collectionAdapters,createStandaloneCollectionStore,Ri,Xo,Wl,Ca,
  openFestival:()=>x9(localFestivalControls,()=>{}),festivalInfo:localFestivalControls.info,festivalDefs:()=>({balls:Fc,frags:vi,incense:ku,cost:$b.incense,cosmetics:Xl.map(dx),cards:oR}),festivalOwned:()=>[...Jv()],festivalSlot:id=>_a[id].slot,festivalWorn:id=>og(id),festivalOdds:()=>({normal:pt.louyang.rare.chance,boost:$b.incenseChance}),festivalLight:uT,useLocalFestivalIncense,openCharacter:LG,
  saveLocalJewelSocket,jewelRecipeTable,nativeJewelRecipes:()=>Gr,Vu,pg,Eh,tx,app:Es,scene:()=>re,getWorld:()=>W,close:cl,start:Zi,An,normalizeDifficulty:Sn,
- settle:Pc,hideGameover:()=>ve('gameover'),arenaPrize:eB,openMailbox:C9,openPresets:k9,presetSnapshot:v9,
+ expectedJobProgress:(c,gain)=>Qu(c.jobLevel,c.jobExp,gain,xh,Wi(c.job)),
+ settle:Pc,saveRun:kI,savedRun:Ah,discardRun:V1,pauseBattle:_c,hideGameover:()=>ve('gameover'),arenaPrize:eB,openMailbox:C9,openPresets:k9,presetSnapshot:v9,
  hideSplash:()=>Gt.hide(),showOptions:Df,openWiki:i3,showStages:EG,stageEntries:()=>We.map((s,i)=>({id:s.id,i,map:!!s.map,season:!!s.season})),saveStandaloneStash,
  make(job,id='browser-test',gender='m'){
   const c={...OI(job),id,name:'測試角色',slot:0,job,look:{gender,hair:1,hairColor:0,cloth:0},
@@ -141,6 +142,182 @@ try {
     await writeFile(new URL("standalone-battle-defaults-browser.json",results),JSON.stringify(report,null,2));
     console.log("Passed: opt-in battle defaults, saved-run priority, browser reload and reset.",JSON.stringify(report.battleDefaults));
     await context.close();
+  } else if (process.argv.includes("--checkpoint-arena-only")) {
+    const id="checkpoint-arena-test",accountKey="ro-survivors.account.v1",runKey="ro-survivors.run.v1."+id,characterKey="ro-survivors.characters.v1";
+    const raw=key=>page.evaluate(key=>localStorage.getItem(key),key);
+    const fail=key=>page.evaluate(key=>{
+      const set=Storage.prototype.setItem;
+      window.__restoreCheckpointStorage=()=>{Storage.prototype.setItem=set};
+      Storage.prototype.setItem=function(k,v){if(k===key)throw new DOMException("test quota","QuotaExceededError");return set.call(this,k,v)};
+    },key);
+    const restore=()=>page.evaluate(()=>window.__restoreCheckpointStorage());
+    await page.evaluate(async id=>{
+      const t=window.__roTest,c=t.make("knight",id);
+      await t.start(c,undefined,{...t.An,bank:1},"louyang");
+      const w=t.getWorld();await w.world3d.whenReady();
+      t.pauseBattle();w.time=30;t.saveRun(id,w.snapshot());w.time=60;
+    },id);
+    const baseline=await raw(runKey);
+    assert.ok(baseline);
+    await fail(runKey);
+    try{
+      await page.locator("#btn-quit").click();
+      assert.match(await page.locator("#npc-text").innerText(),/Battle was not saved|戰鬥進度尚未儲存|No se ha guardado/);
+      assert.equal(await raw(runKey),baseline);
+      assert.equal(await page.evaluate(()=>window.__roTest.getWorld().state),"paused");
+      await page.locator("#npc-options button").first().click();
+      await page.locator("#pause").waitFor({state:"visible"});
+      await page.locator("#btn-quit").click();
+      await page.locator("#npc-dialog").waitFor({state:"visible"});
+    }finally{await restore()}
+    await page.locator("#npc-options button").last().click();
+    assert.equal(await page.evaluate(()=>window.__roTest.getWorld()===null),true);
+    assert.equal(JSON.parse(await raw(runKey)).time,60);
+    // Controlled arena outcome through the actual battle settlement, not a full playthrough.
+    await page.evaluate(async id=>{
+      const t=window.__roTest;await t.start(t.st(id),undefined,{...t.An,bank:1},"mvp_arena");
+      const w=t.getWorld();await w.world3d.whenReady();
+      t.pauseBattle();w.time=Math.max(...w.script.bosses.map(b=>b.t))+1;
+      for(const boss of w.script.bosses)w.killsBy.set(boss.id,1);
+      w.kills=w.script.bosses.length;t.saveRun(id,w.snapshot());
+    },id);
+    const before=[await raw(accountKey),await raw(characterKey),await raw(runKey)];
+    await fail(characterKey);
+    try{
+      await page.evaluate(()=>window.__roTest.settle(true));
+      assert.match(await page.locator("#npc-text").innerText(),/Rewards were not credited|獎勵尚未入帳|No se han cobrado/);
+      assert.deepEqual([await raw(accountKey),await raw(characterKey),await raw(runKey)],before);
+    }finally{await restore()}
+    await page.locator("#npc-options button").last().click();
+    const savedAccount=await raw(accountKey),savedCharacter=await raw(characterKey);
+    assert.equal(JSON.parse(savedAccount).standaloneArenaMail.claimed,false);
+    assert.equal(JSON.parse(savedAccount).standaloneArenaMail.deleted,false);
+    assert.equal(await raw(runKey),null);
+    assert.equal(JSON.parse(savedCharacter).find(c=>c.id===id).record.standaloneStages.mvp_arena.wins,1);
+    await page.evaluate(()=>window.__roTest.settle(true));
+    assert.equal(await raw(accountKey),savedAccount);
+    assert.equal(await raw(characterKey),savedCharacter);
+    assert.deepEqual(errors,[]);
+    report.checkpointArena={checkpointRollback:true,cancelPreservesBattle:true,retrySavedTime:60,arenaRollback:true,arenaMailOnRetry:true,duplicateRejected:true,pageErrors:errors};
+    await writeFile(new URL("standalone-checkpoint-arena-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: checkpoint exit and arena settlement.",JSON.stringify(report.checkpointArena));
+    await context.close();
+  } else if (process.argv.includes("--settlement-save-only")) {
+    const id="settlement-save-test",keys=["ro-survivors.account.v1","ro-survivors.characters.v1","ro-survivors.achievements.v1","ro-survivors.pets.v1","ro-survivors.run.v1."+id];
+    const raw=()=>page.evaluate(keys=>keys.map(key=>localStorage.getItem(key)),keys);
+    const fail=key=>page.evaluate(key=>{
+      const set=Storage.prototype.setItem,remove=Storage.prototype.removeItem;
+      window.__restoreSettlementStorage=()=>{Storage.prototype.setItem=set;Storage.prototype.removeItem=remove};
+      Storage.prototype.setItem=function(k,v){if(k===key)throw new DOMException("test quota","QuotaExceededError");return set.call(this,k,v)};
+      Storage.prototype.removeItem=function(k){if(k===key)throw new DOMException("test removal","QuotaExceededError");return remove.call(this,k)};
+    },key);
+    const restore=()=>page.evaluate(()=>window.__restoreSettlementStorage());
+    // Controlled rewards in an isolated test profile; exercise the production
+    // world, checkpoint, settlement dialog and all five persisted stores.
+    const defs=await page.evaluate(async id=>{
+      const t=window.__roTest,c=t.make("knight",id);
+      t.ww({pets:{poring:{intimacy:100,at:1}}});
+      c.pet="poring";c.jobLevel=2;c.jobExp=0;c.exp=0;t.io(c);
+      await t.start(t.st(id),undefined,{...t.An,bank:1},"louyang");
+      const w=t.getWorld();await w.world3d.whenReady();
+      w.time=180;w.level=5;w.kills=3;w.killsBy.set("dancing_dragon",3);
+      w.charExp.base=25;w.charExp.job=15;
+      w.runLoot.push({id:2311,quality:0,tier:1,ilvl:1,affixes:[]});
+      w.runCards.push(4003);w.runEggs.push(9148);w.runBalls.push(0);
+      t.achievementState();t.saveRun(id,w.snapshot());
+      return t.festivalDefs();
+    },id);
+    const before=await raw();
+    assert.ok(before.every(value=>value!==null),"test has all five baseline stores");
+    const retry=page.locator("#npc-options button").last();
+    for(let i=0;i<keys.length;i++){
+      await fail(keys[i]);
+      try{
+        if(i===0)await page.evaluate(()=>window.__roTest.settle(false));
+        else await retry.click();
+        await page.locator("#npc-dialog").waitFor({state:"visible"});
+        assert.match(await page.locator("#npc-text").innerText(),/Rewards were not credited|獎勵尚未入帳|No se han cobrado/);
+        assert.deepEqual(await raw(),before,"failure restored "+keys[i]);
+      }finally{await restore()}
+    }
+    await retry.click();
+    await page.locator("#gameover").waitFor({state:"visible"});
+    const after=await raw(),account=JSON.parse(after[0]),prior=JSON.parse(before[0]),hero=JSON.parse(after[1]).find(c=>c.id===id),oldHero=JSON.parse(before[1]).find(c=>c.id===id),ach=JSON.parse(after[2]),oldAch=JSON.parse(before[2]),pets=JSON.parse(after[3]);
+    assert.equal(after[4],null);
+    assert.equal(account.inventory.filter(x=>x.itemId===2311).length,prior.inventory.filter(x=>x.itemId===2311).length+1);
+    assert.equal(account.cards[4003],(prior.cards[4003]??0)+1);
+    assert.equal(account.materials[defs.balls[0]],(prior.materials[defs.balls[0]]??0)+1);
+    assert.equal(hero.record.runs,oldHero.record.runs+1);
+    assert.equal(hero.record.standaloneStages.louyang.runs,1);
+    assert.equal(hero.record.standaloneStages.louyang.totalKills,3);
+    assert.equal(hero.exp,oldHero.exp+25);
+    const expectedJob=await page.evaluate(c=>window.__roTest.expectedJobProgress(c,15),oldHero);
+    assert.deepEqual([hero.jobLevel,hero.jobExp],expectedJob);
+    assert.equal(ach.runs,oldAch.runs+1);
+    assert.equal(ach.totalKills,oldAch.totalKills+3);
+    assert.equal(ach.kills.dancing_dragon,(oldAch.kills.dancing_dragon??0)+3);
+    assert.ok(pets.pets.dark_snake_lord);
+    assert.ok(pets.pets.poring.intimacy>100);
+    await page.evaluate(()=>window.__roTest.settle(false));
+    assert.deepEqual(await raw(),after,"repeated settlement cannot credit rewards twice");
+    const saved=JSON.parse(before[4]);
+    Object.assign(saved,{runLoot:[],runCards:[4003],runEggs:[],runJewels:[],runBalls:[],time:60,kills:0,killsBy:[],mvpsKilled:[],charExp:{base:0,job:0}});
+    await page.evaluate(({id,saved})=>{const t=window.__roTest;t.hideGameover();t.close();t.saveRun(id,saved)},{id,saved});
+    const discardBefore=await raw();
+    await fail(keys[1]);
+    try{
+      const failed=await page.evaluate(id=>{const t=window.__roTest;try{t.discardRun(t.st(id),t.savedRun(id));return false}catch(error){return error.rollbackFailed===false}},id);
+      assert.equal(failed,true);
+      assert.deepEqual(await raw(),discardBefore);
+    }finally{await restore()}
+    await page.evaluate(id=>{const t=window.__roTest;t.discardRun(t.st(id),t.savedRun(id))},id);
+    const discarded=await raw();
+    assert.equal(discarded[4],null);
+    assert.equal(JSON.parse(discarded[0]).cards[4003],account.cards[4003]+1);
+    const stale=await page.evaluate(({id,saved})=>{const t=window.__roTest;try{t.discardRun(t.st(id),saved);return false}catch{return true}},{id,saved});
+    assert.equal(stale,true);
+    assert.deepEqual(await raw(),discarded);
+    assert.deepEqual(errors,[]);
+    report.settlementSave={failureKeys:keys.length,exactRollback:true,retry:true,gear:1,card:1,ball:1,petHatched:true,petIntimacy:true,baseExp:25,jobExp:15,achievementKills:3,checkpointRemoved:true,noDuplicate:true,discardRollback:true,discardRetry:true,staleDiscardRejected:true,pageErrors:errors};
+    await writeFile(new URL("standalone-settlement-save-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: local battle settlement rollback and retry.",JSON.stringify(report.settlementSave));
+    await context.close();
+  } else if (process.argv.includes("--stage-compare-only")) {
+    const entries=await page.evaluate(()=>{
+      const t=window.__roTest,a=t.make("swordsman","compare-alpha");
+      t.io({...a,id:"compare-beta",slot:1,name:"Beta",record:t.II()});
+      t.io({...a,id:"compare-legacy",slot:2,name:"Legacy",record:t.II()});
+      const result={time:80,level:5,kills:20,win:false,stage:"prontera",mvps:[],loot:[],cards:[],eggs:[],baseExp:0,jobExp:0,killsBy:{}};
+      t.Rw(t.st(a.id),result);
+      t.Rw(t.st("compare-beta"),{...result,kills:30,win:true});
+      t.Rw(t.st("compare-beta"),{...result,stage:"sunken_story",kills:99});
+      t.showStages(t.st(a.id),()=>{},{});
+      return {normal:t.We.findIndex(s=>s.id==="prontera"),story:t.We.findIndex(s=>s.story==="sunken_story"||s.id==="sunken_story")};
+    });
+    await page.locator(`#stg-list [data-i="${entries.normal}"]`).click();
+    const rows=page.locator('[data-stage-compare="prontera"] [data-record-character]');
+    assert.deepEqual(await rows.evaluateAll(els=>els.map(el=>el.dataset.recordCharacter)),["compare-beta","compare-alpha"]);
+    assert.equal(await page.locator('[data-stage-compare="prontera"] .stage-compare-row.active[data-record-character="compare-alpha"]').count(),1);
+    assert.equal(await rows.filter({hasText:"Beta"}).count(),1);
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.locator('[data-stage-compare="prontera"]').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    assert.ok(entries.story>=0);
+    await page.locator(`#stg-list [data-i="${entries.story}"]`).click();
+    const storyRows=page.locator('[data-stage-compare="sunken_story"] [data-record-character]');
+    assert.deepEqual(await storyRows.evaluateAll(els=>els.map(el=>el.dataset.recordCharacter)),["compare-beta"]);
+    await page.locator("#stg-close").click();
+    await page.reload({waitUntil:"domcontentloaded"});
+    await ready();
+    await page.evaluate(()=>{const t=window.__roTest;t.showStages(t.st("compare-legacy"),()=>{},{});});
+    await page.locator(`#stg-list [data-i="${entries.normal}"]`).click();
+    assert.equal(await page.locator('[data-stage-record="prontera"] .muted').count(),1);
+    assert.deepEqual(await rows.evaluateAll(els=>els.map(el=>el.dataset.recordCharacter)),["compare-beta","compare-alpha"]);
+    assert.equal(await page.locator('[data-stage-compare="prontera"] .stage-compare-row.active').count(),0);
+    assert.deepEqual(errors,[]);
+    report.stageCompare={characters:2,sortedByKills:true,storySeparate:true,legacyExcluded:true,reloaded:true,mobileOverflow:false,pageErrors:errors};
+    await writeFile(new URL("standalone-stage-compare-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: local stage character comparison.",JSON.stringify(report.stageCompare));
+    await context.close();
   } else if (process.argv.includes("--stage-records-only")) {
     const id="stage-records-test";
     const open=async()=>page.evaluate(id=>{
@@ -213,6 +390,60 @@ try {
     report.stageRecords={fixtureSettlements:recorded,reloaded:true,mobileOverflow:false,storyShown:entries.story>=0,saveRoundtrip:true,backupPreserved:true,pageErrors:errors};
     await writeFile(new URL("standalone-stage-records-browser.json",results),JSON.stringify(report,null,2));
     console.log("Passed: isolated stage settlement, distinct story record, persistent stage guide.",JSON.stringify(report.stageRecords));
+    await context.close();
+  } else if (process.argv.includes("--save-import-rollback-only")) {
+    const id=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("swordsman","save-import-rollback");
+      t.saveStandaloneStash({...t.Pt(),kafra:1000});
+      document.getElementById("charselect").classList.remove("hidden");
+      return c.id;
+    });
+    await page.locator("#save-export").click();
+    const exportDownload=page.waitForEvent("download");
+    await page.locator("#npc-options button").last().click();
+    const bytes=await readFile(await (await exportDownload).path());
+    await page.evaluate(id=>{
+      const t=window.__roTest;
+      t.saveStandaloneStash({...t.Pt(),kafra:42});
+      const key="ro-survivors.characters.v1",heroes=JSON.parse(localStorage.getItem(key));
+      heroes.find(hero=>hero.id===id).name="後續進度";
+      localStorage.setItem(key,JSON.stringify(heroes));
+    },id);
+    const snapshot=()=>page.evaluate(()=>Object.fromEntries(Object.keys(localStorage)
+      .filter(key=>/^ro-survivors\.(?:characters|account|run|stages-seen|pets|achievements|cosmetics)\./.test(key))
+      .sort().map(key=>[key,localStorage.getItem(key)])));
+    const before=await snapshot();
+    await page.evaluate(()=>{
+      const native=Storage.prototype.setItem;
+      window.__restoreSaveImportStorage=()=>{Storage.prototype.setItem=native;};
+      Storage.prototype.setItem=function(key,value){
+        if(key==="ro-survivors.account.v1" && value.includes('"kafra":1000'))
+          throw new DOMException("quota","QuotaExceededError");
+        return native.call(this,key,value);
+      };
+    });
+    try{
+      await page.locator("#save-import-file").setInputFiles({name:"rollback-test.json",mimeType:"application/json",buffer:bytes});
+      await page.locator(".save-preview-overview").waitFor({state:"visible"});
+      const backup=page.waitForEvent("download");
+      await page.locator("#npc-options button").last().click();
+      await backup;
+      assert.match(await page.locator("#npc-text").innerText(),/原有進度已保留/);
+      assert.deepEqual(await snapshot(),before,"failed import cannot destroy existing character or account");
+    }finally{
+      await page.evaluate(()=>window.__restoreSaveImportStorage?.());
+    }
+    await page.locator("#save-import-file").setInputFiles({name:"recovered-test.json",mimeType:"application/json",buffer:bytes});
+    await page.locator(".save-preview-overview").waitFor({state:"visible"});
+    const recoveryBackup=page.waitForEvent("download");
+    await page.locator("#npc-options button").last().click();
+    await recoveryBackup;
+    assert.equal(await page.evaluate(()=>window.__roTest.Pt().kafra),1000);
+    assert.equal(await page.evaluate(id=>JSON.parse(localStorage.getItem("ro-survivors.characters.v1")).find(c=>c.id===id).name,id),"測試角色");
+    assert.deepEqual(errors,[]);
+    report.saveImportRollback={failedImportPreserved:true,retryImported:true,pageErrors:errors};
+    await writeFile(new URL("standalone-save-import-rollback-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: failed save import preserves old progress and successful retry restores the new save.");
     await context.close();
   } else if (process.argv.includes("--merchant-batch-only")) {
     const initial=await page.evaluate(()=>{
@@ -295,12 +526,52 @@ try {
     const final=await page.evaluate(()=>window.__roTest.Pt());
     assert.equal(final.cards[4003],6);
     assert.equal(final.kafra,0);
+    const custom=page.locator("[data-sc-custom-quantity]"),apply=page.locator("[data-sc-apply-quantity]");
+    await custom.fill("101");
+    await apply.click();
+    assert.equal(await custom.evaluate(el=>el.validity.valid),false);
+    await custom.fill("11");
+    await apply.click();
+    assert.equal(await select.inputValue(),"11");
+    assert.match(await button.innerText(),/×11/);
+    const missing=await page.evaluate(id=>{
+      const t=window.__roTest,offers=t.createStandaloneCollectionStore(t.collectionAdapters).catalog(id).cards.filter(row=>row.owned===0&&row.socketed===0);
+      const total=offers.reduce((sum,row)=>sum+row.price,0);
+      t.saveStandaloneStash({...t.Pt(),kafra:total});
+      return {ids:offers.map(row=>row.id),total};
+    },initial.id);
+    await page.locator('[data-sc-category="gear"]').click();
+    await page.locator('[data-sc-category="card"]').click();
+    await page.locator("[data-sc-batch]").click();
+    assert.equal(await page.locator(".standalone-collection li").count(),missing.ids.length);
+    await page.locator("#npc-options button").last().click();
+    assert.equal(await page.evaluate(()=>window.__roTest.Pt().kafra),missing.total);
+    await page.locator("[data-sc-batch]").click();
+    await page.locator("#npc-options button").first().click();
+    const completed=await page.evaluate(()=>window.__roTest.Pt());
+    assert.equal(completed.kafra,0);
+    assert.equal(completed.cards[4003],6);
+    for(const id of missing.ids)assert.equal(completed.cards[id],1);
+    const partial=await page.evaluate(id=>{
+      const t=window.__roTest,offers=t.createStandaloneCollectionStore(t.collectionAdapters)
+        .catalog(id).gear.filter(row=>row.owned===0);
+      t.saveStandaloneStash({...t.Pt(),kafra:offers[0].price});
+      return {id:offers[0].id,price:offers[0].price,skipped:offers.length-1};
+    },initial.id);
+    await page.locator('[data-sc-category="gear"]').click();
+    await page.locator('[data-sc-batch]').click();
+    assert.match(await page.locator('.standalone-collection').innerText(),/預算內部分購買/);
+    assert.equal(await page.locator('.standalone-collection li').count(),1);
+    assert.match(await page.locator('.standalone-collection').innerText(),new RegExp(`略過 ${partial.skipped} 件`));
+    await page.locator('#npc-options button').first().click();
+    const afterPartial=await page.evaluate(()=>window.__roTest.Pt());
+    assert.equal(afterPartial.kafra,0);
+    assert.equal(afterPartial.inventory.filter(row=>row.itemId===partial.id).length,1);
     await page.setViewportSize({width:390,height:844});
     assert.equal(await page.locator(".standalone-collection").evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
-    await page.locator('[data-sc-category="gear"]').click();
     assert.equal(await select.count(),0);
     assert.deepEqual(errors,[]);
-    report.collectionBatch={quantity:6,unitPrice:initial.price,exactCosts:true,mobileOverflow:false,pageErrors:errors};
+    report.collectionBatch={quantity:6,unitPrice:initial.price,exactCosts:true,customQuantity:11,invalidQuantityRejected:true,missingBought:missing.ids.length,missingCost:missing.total,cancelPreserved:true,mobileOverflow:false,pageErrors:errors};
     await writeFile(new URL("standalone-collection-batch-browser.json",results),JSON.stringify(report,null,2));
     console.log("Passed: bulk card purchase, affordability filter, exact charges, single purchase and mobile layout.",JSON.stringify(report.collectionBatch));
     await context.close();
@@ -590,6 +861,81 @@ try {
     report.festivalStage={...stage,pageErrors:errors};
     await writeFile(new URL("standalone-festival-stage-chronicle-browser.json",results),JSON.stringify(report,null,2));
     console.log("Passed: chronicle upgrade and failed/successful festival stage incense.",JSON.stringify(report));
+    await context.close();
+  } else if (process.argv.includes("--festival-batch-only")) {
+    const defs=await page.evaluate(()=>{
+      const t=window.__roTest,defs=t.festivalDefs();
+      t.make("swordsman","festival-batch-test");
+      t.saveStandaloneStash({...t.Pt(),materials:{[defs.balls[0]]:105},cards:{},standaloneFestivalCosmetics:[]});
+      t.openFestival();
+      return defs;
+    });
+    const quick=page.locator('#fe-gacha [data-open="0"][data-n="100"]');
+    await quick.waitFor({state:"visible"});
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await quick.evaluate(el=>el.getBoundingClientRect().right<=innerWidth),true);
+    // Use controlled RNG only in the isolated fixture; production odds unchanged.
+    await page.evaluate(()=>{
+      window.__roFestivalRolls=[.5,0,0,0,...Array.from({length:98},()=>[.5,0]).flat()];
+      const set=Storage.prototype.setItem;
+      window.__restoreFestivalStorage=()=>{Storage.prototype.setItem=set};
+      Storage.prototype.setItem=function(key,value){
+        if(key==="ro-survivors.account.v1")throw new DOMException("test quota","QuotaExceededError");
+        return set.call(this,key,value);
+      };
+    });
+    await quick.click();
+    await page.locator("#fe-gacha .err").waitFor({state:"visible"});
+    assert.equal((await page.evaluate(()=>window.__roTest.festivalInfo())).balls[0],105);
+    await page.evaluate(()=>{
+      window.__restoreFestivalStorage();
+      window.__roFestivalRolls=[.5,0,0,0,...Array.from({length:98},()=>[.5,0]).flat()];
+    });
+    await quick.click();
+    const summary=page.locator("[data-festival-batch-result]");
+    await summary.waitFor({state:"visible"});
+    assert.equal(await summary.locator(".festival-batch-row").count(),3);
+    assert.deepEqual(await summary.locator(".festival-batch-row > b").allTextContents(),["×1","×1","×98"]);
+    const saved=await page.evaluate(()=>window.__roTest.Pt());
+    assert.equal(saved.materials[defs.balls[0]],5);
+    assert.equal(saved.materials[defs.frags[0]],98);
+    assert.equal(saved.cards[defs.cards[0][0]],1);
+    assert.deepEqual(saved.standaloneFestivalCosmetics,[defs.cosmetics[0][0]]);
+    assert.equal(await page.locator("#fe-reveal .fe-slot").count(),0);
+    assert.equal(await summary.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    await page.locator('#festival [data-fe="col"]').click();
+    assert.equal(await page.locator('#fe-col [data-cos="'+defs.cosmetics[0][0]+'"].own').count(),1);
+    await page.locator('#festival [data-fe="gacha"]').click();
+    assert.equal(await quick.count(),0);
+    await page.reload({waitUntil:"domcontentloaded"});
+    await ready();
+    const reloaded=await page.evaluate(()=>window.__roTest.Pt());
+    assert.deepEqual(reloaded.materials,saved.materials);
+    assert.deepEqual(reloaded.cards,saved.cards);
+    assert.deepEqual(reloaded.standaloneFestivalCosmetics,saved.standaloneFestivalCosmetics);
+    await page.evaluate(()=>window.__roTest.openFestival());
+    await page.locator('#festival [data-fe="inc"]').click();
+    const quantity=page.locator('[data-craft-quantity="0"]');
+    const custom=page.locator('[data-craft-custom="0"]');
+    await quantity.waitFor({state:"visible"});
+    const max=Math.floor(98/defs.cost[0]);
+    assert.equal(await quantity.getAttribute("max"),String(max));
+    await quantity.fill(String(max+1));
+    await custom.click();
+    assert.equal(await quantity.evaluate(el=>el.validity.valid),false);
+    assert.equal((await page.evaluate(()=>window.__roTest.festivalInfo())).frags[0],98);
+    assert.equal(await quantity.evaluate(el=>el.getBoundingClientRect().right<=innerWidth),true);
+    await quantity.fill("2");
+    await custom.click();
+    await page.waitForFunction(()=>document.querySelector('#fe-inc .gc-result').textContent.includes("+2"));
+    const crafted=await page.evaluate(()=>window.__roTest.festivalInfo());
+    assert.equal(crafted.frags[0],98-2*defs.cost[0]);
+    assert.equal(crafted.incense,2);
+    assert.equal(await quantity.count(),Math.floor(crafted.frags[0]/defs.cost[0])>2?1:0);
+    assert.deepEqual(errors,[]);
+    report.festivalBatch={opened:100,newCosmetics:1,cards:1,fragments:98,remaining:5,failedWritePreserved:true,reloaded:true,customCraft:2,craftCost:2*defs.cost[0],mobileOverflow:false,pageErrors:errors};
+    await writeFile(new URL("standalone-festival-batch-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: festival quick-open and exact grouped rewards.",JSON.stringify(report.festivalBatch));
     await context.close();
   } else if (process.argv.includes("--festival-only")) {
     const defs=await page.evaluate(()=>{

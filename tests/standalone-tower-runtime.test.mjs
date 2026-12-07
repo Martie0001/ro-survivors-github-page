@@ -85,3 +85,64 @@ test("failed checkpoint reports the failure without replacing a valid saved chec
   assert.equal(f.runtime.suspendNow({score:130},2),false);
   assert.deepEqual(f.calls,[]);
 });
+
+test("failed floor credits are retried in order with their original builds before finishing",()=>{
+  let blocked=true, finishBlocked=true;
+  const credits=[], finishes=[];
+  const f=fixture({store:{
+    clearFloor(id,run,floor,points,preset){
+      if(blocked)throw new Error("quota");
+      credits.push({floor,points,preset});return {credited:true};
+    },
+    finish(id,run,score){
+      if(finishBlocked)throw new Error("quota");
+      finishes.push(score);return {status:"saved"};
+    },
+  }});
+  f.game.endless.floors=true;f.runtime.attach(f.game);
+  assert.equal(f.runtime.clearFloor(1,1),false);
+  f.game.endless.build[0].id="changed";f.game.endless.score=200;
+  assert.equal(f.runtime.clearFloor(2,2),false);
+  assert.equal(f.runtime.finishNow({score:200}),null);
+  assert.deepEqual(credits,[]);assert.deepEqual(finishes,[]);
+  blocked=false;
+  assert.equal(f.runtime.finishNow({score:200}),null);
+  assert.deepEqual(credits.map(c=>[c.floor,c.points,c.preset.score,c.preset.cards[0].id]),[[1,1,130,"bash"],[2,2,200,"changed"]]);
+  finishBlocked=false;
+  assert.deepEqual(f.runtime.finishNow({score:200}),{status:"saved"});
+  assert.equal(credits.length,2);assert.deepEqual(finishes,[200]);
+});
+
+test("failed tower finish keeps checkpoint scheduling alive until saving succeeds",()=>{
+  let failing=true, tick, saved=0;
+  const canceled=[];
+  const f=fixture({store:{
+    saveCheckpoint(){saved++;return true;},
+    finish(){if(failing)throw new Error("quota");return {status:"saved"};},
+  },schedule(fn){tick=fn;return 13;},cancel:id=>canceled.push(id)});
+  f.game.endless.state="rest";
+  f.runtime.attach(f.game);
+  assert.equal(saved,1);
+  assert.equal(f.runtime.finishNow({score:130}),null);
+  assert.deepEqual(canceled,[],"failed save must not remove the periodic checkpoint");
+  tick();
+  assert.equal(saved,2,"next checkpoint can still refresh recovery state");
+  failing=false;
+  assert.deepEqual(f.runtime.finishNow({score:130}),{status:"saved"});
+  assert.deepEqual(canceled,[13]);
+  tick();
+  assert.equal(saved,2,"finished runs cannot write new checkpoints");
+});
+
+test("failed suspension preserves runtime for a later successful retry",()=>{
+  let blocked=true, checkpoints=0, suspensions=0;
+  const f=fixture({store:{
+    saveCheckpoint(){checkpoints++;return true;},
+    suspend(){if(blocked)throw new Error("quota");suspensions++;return true;},
+  }});
+  f.runtime.attach(f.game);
+  assert.equal(f.runtime.suspendNow({score:130},2),false);
+  blocked=false;
+  assert.equal(f.runtime.suspendNow({score:130},2),true);
+  assert.equal(checkpoints,3);assert.equal(suspensions,1);
+});

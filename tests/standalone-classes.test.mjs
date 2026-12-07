@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import {recordStandaloneStageRun} from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
 
 // Exercise the shipped functions, not a second implementation of migration.
 // Explicit adjacent declarations bound extraction, so bundle changes fail loudly.
@@ -47,6 +48,9 @@ function fixture({ standalone = true } = {}) {
   // BI/Aw/Rw/Pc themselves are always extracted verbatim from the real bundle.
   const context = {
     isStandaloneGame: () => standalone,
+    structuredClone, Jm: new WeakMap(), recordStandaloneStageRun,
+    standaloneAchievementBefore: () => ({}), oC() {}, syncStandaloneShadowDye() {},
+    showStandaloneSettlementError(error) { throw error; },
     _e: (id) => jobs[id] ?? jobs.swordsman,
     sr: (id) => pairs.filter(([base]) => base === id).map(([, job]) => jobs[job]),
     ao: chain, It: talentDefinitions,
@@ -205,13 +209,46 @@ test("the first castle promotion does not award the old run's Job EXP to the new
   context.pt.prt_castle = { story: true, bosses: [{ id: "castle-fixture" }] };
   let result;
   const realRecordResult = context.Rw;
-  context.Rw = (character, data) => { result = data; return realRecordResult(character, data); };
+  context.Rw = (character, data, settlement) => { result = data; return realRecordResult(character, data, settlement); };
   context.Pc(true);
   assert.equal(context.Ht.job, "knight");
   assert.equal(result.jobExp, 0);
   assert.equal(context.Ht.jobLevel, 1);
   assert.equal(context.Ht.jobExp, 0);
   assert.equal(context.Ht.record.runs, 1);
+});
+
+test("failed castle settlement does not promote before saving and retry promotes exactly once", () => {
+  const { context } = fixture();
+  context.Ht = hero();
+  context.W = endingRun();
+  context.pt.prt_castle = { story: true, bosses: [{ id: "castle-fixture" }] };
+  context.Ah = () => ({v:1});
+  const original = plain(context.Ht);
+  let blocked = true, retry, commits = 0, removals = 0;
+  context.td = () => removals++;
+  context.io = (character, jewels, balls, settlement) => {
+    assert.ok(settlement);
+    if(blocked)throw Error("quota");
+    assert.equal(character.job,"knight");
+    commits++;
+  };
+  context.showStandaloneSettlementError = (error, callback) => {
+    assert.equal(error.message,"quota");retry=callback;
+  };
+  context.Pc(true);
+  assert.deepEqual(plain(context.Ht),original);
+  assert.equal(context.Js,false);
+  assert.equal(removals,0);
+  blocked=false;
+  retry();
+  assert.equal(context.Js,true);
+  assert.equal(context.Ht.job,"knight");
+  assert.equal(context.Ht.jobLevel,1);
+  assert.equal(context.Ht.record.runs,1);
+  context.Pc(true);
+  assert.equal(commits,1);
+  assert.equal(removals,0);
 });
 
 test("subsequent runs still award Job EXP to the same promoted character", () => {

@@ -163,19 +163,30 @@ export function readSave(text, rules) {
   return save;
 }
 
-function replaceProgress(storage, previous, data) {
+// Keep the original account, characters and run checkpoints together when a
+// quota/security failure interrupts an import. A no-op storage write is also
+// treated as a failure; callers must not announce an incomplete import.
+export function replaceStandaloneProgress(storage, previous, data) {
   const next = new Map(Object.entries(data).map(([key, value]) => [key, JSON.stringify(value)]));
   const changedKeys = new Set([...previous.keys(), ...next.keys()].filter(key => previous.get(key) !== next.get(key)));
+  const write = (key, value) => {
+    if (value === null) storage.removeItem(key);
+    else storage.setItem(key, value);
+    if (storage.getItem(key) !== value) throw new Error("Save storage verification failed");
+  };
   try {
-    for (const key of changedKeys) storage.removeItem(key);
+    for (const key of changedKeys) write(key, null);
+    for (const key of changedKeys) if (next.has(key)) write(key, next.get(key));
+  } catch (cause) {
+    let rollbackFailed = false;
     for (const key of changedKeys) {
-      if (next.has(key)) storage.setItem(key, next.get(key));
+      try {
+        const original = previous.get(key) ?? null;
+        if (storage.getItem(key) !== original) write(key, original);
+      } catch { rollbackFailed = true; }
     }
-  } catch (error) {
-    for (const key of changedKeys) storage.removeItem(key);
-    for (const key of changedKeys) {
-      if (previous.has(key)) storage.setItem(key, previous.get(key));
-    }
+    const error = new Error("Save import failed", { cause });
+    error.rollbackFailed = rollbackFailed;
     throw error;
   }
 }
@@ -235,10 +246,23 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
       backupUrl = file.url;
       backup = file.link;
       download(backup);
-      replaceProgress(localStorage, previous, save.data);
+      replaceStandaloneProgress(localStorage, previous, save.data);
     } catch (error) {
       console.error("Import save", error);
-      showMessage(importTitle(), translate("No se pudo importar la partida.", "The save could not be imported.", "無法匯入存檔。", "Não foi possível importar o save.", "セーブを読み込めませんでした。"), backup);
+      const message = error?.rollbackFailed
+        ? translate(
+          "La importación falló y no se pudo restaurar todo. Conserva el respaldo antes de continuar.",
+          "Import failed and some original progress may not have been restored. Keep the backup before continuing.",
+          "匯入失敗，部分原有進度可能未能還原。請保留備份，恢復存檔前不要繼續遊玩。",
+          "A importação falhou e parte do progresso pode não ter sido restaurada. Guarde o backup.",
+          "読み込みに失敗し、一部の進行状況を復元できなかった可能性があります。バックアップを保管してください。")
+        : translate(
+          "No se pudo importar la partida. Se conservó la partida anterior.",
+          "Import failed. Previous progress was preserved.",
+          "無法匯入存檔，原有進度已保留。",
+          "A importação falhou. O progresso anterior foi preservado.",
+          "読み込みに失敗しました。以前の進行状況は保持されました。");
+      showMessage(importTitle(), message, backup);
       return;
     }
     refresh();

@@ -24,6 +24,28 @@ const gearSlots = new Set([
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isAmount = (value) => Number.isSafeInteger(value) && value >= 0;
 
+// A synchronous settlement changes the shared account, character list and saved
+// run together. On a storage exception, restore the exact earlier strings.
+export function persistStandaloneSettlement(storage, entries) {
+  const previous = entries.map(({key}) => [key, storage.getItem(key)]);
+  const write = (key, value) => {
+    if (value === null) storage.removeItem(key);
+    else storage.setItem(key, value);
+    if (storage.getItem(key) !== value) throw new Error("Settlement storage verification failed");
+  };
+  try {
+    for (const {key, value} of entries) write(key, value);
+  } catch (cause) {
+    let rollbackFailed = false;
+    for (const [key, value] of previous.reverse()) {
+      try { if (storage.getItem(key) !== value) write(key, value); }
+      catch { rollbackFailed = true; }
+    }
+    const error = new Error("Settlement save failed", {cause});
+    error.rollbackFailed = rollbackFailed;
+    throw error;
+  }
+}
 // Local personal records begin with the first settled run after this feature
 // is installed. Legacy character totals cannot be attributed to stages.
 const stageRecordFields = ["runs", "wins", "bestTime", "bestKills", "bestLevel", "totalTime", "totalKills"];
@@ -38,6 +60,15 @@ export function getStandaloneStageRecord(character, stageId) {
   if (!validStageId(stageId) || !isRecord(records) || !Object.hasOwn(records, stageId)) return null;
   const row = records[stageId];
   return validStageRecord(row) ? row : null;
+}
+// Compare recorded local characters only; not a server or difficulty-normalized ranking.
+export function listStandaloneStageRecords(characters, stageId) {
+  if (!Array.isArray(characters)) return [];
+  return characters.flatMap(character => {
+    if (!character || character.dev || character.id === "dev" || typeof character.id !== "string" || typeof character.name !== "string") return [];
+    const row = getStandaloneStageRecord(character, stageId);
+    return row ? [{ ...row, id: character.id, name: character.name }] : [];
+  }).sort((a, b) => b.bestKills - a.bestKills || b.bestTime - a.bestTime || a.id.localeCompare(b.id));
 }
 export function recordStandaloneStageRun(character, result) {
   const stageId = result?.stage;
@@ -284,6 +315,14 @@ export function createStandaloneCollectionStore(adapters) {
       throw error;
     }
   });
+  const buildGear = (offer, used) => {
+    const generated = sync(makeItem, offer.id, offer.prototype.cards.length);
+    if (!isRecord(generated) || typeof generated.uid !== "string" || !generated.uid
+        || used.has(generated.uid)) fail("invalid");
+    used.add(generated.uid);
+    return { ...offer.prototype, uid: generated.uid, affixes: [],
+      cards: [...offer.prototype.cards], isNew: true };
+  };
   return Object.freeze({
     catalog(characterId) {
       const current = character(characterId);
@@ -311,18 +350,41 @@ export function createStandaloneCollectionStore(adapters) {
         const offer = gearOffer(character(characterId), id);
         const current = stash();
         if (current.kafra < offer.price) fail("funds");
-        const generated = sync(makeItem, id, offer.prototype.cards.length);
-        if (!isRecord(generated) || typeof generated.uid !== "string" || !generated.uid
-            || current.inventory.some((entry) => entry.uid === generated.uid)) fail("invalid");
-        const item = {
-          ...offer.prototype, uid: generated.uid, affixes: [],
-          cards: [...offer.prototype.cards], isNew: true,
-        };
+        const item = buildGear(offer, new Set(current.inventory.map(entry => entry.uid)));
         sync(saveStash, {
           ...current, kafra: current.kafra - offer.price,
           inventory: [...current.inventory, item],
         });
         return { kind: "gear", id, price: offer.price, item };
+      });
+    },
+    buyMissing(characterId, kind, ids, expectedTotal, expectedPrices = null) {
+      return transaction(() => {
+        const hero = character(characterId);
+        if (!["gear", "card"].includes(kind) || !Array.isArray(ids) || !ids.length
+            || ids.length > (kind === "gear" ? gearIds.size : cardIds.size)
+            || new Set(ids).size !== ids.length || !isAmount(expectedTotal)
+            || (expectedPrices !== null && (!Array.isArray(expectedPrices)
+              || expectedPrices.length !== ids.length || !expectedPrices.every(isAmount)))) fail("invalid");
+        const current = stash();
+        const ownedGear = new Set(current.inventory.map(item => item.itemId));
+        const socketed = new Set(current.inventory.flatMap(item => item.cards ?? []));
+        const quotes = ids.map(id => {
+          const offer = kind === "gear" ? gearOffer(hero, id) : cardOffer(id);
+          if (kind === "gear" ? ownedGear.has(id) : (current.cards[id] ?? 0) !== 0 || socketed.has(id)) fail("changed");
+          return offer;
+        });
+        const total = quotes.reduce((sum, offer) => sum + offer.price, 0);
+        if (!isAmount(total)) fail("overflow");
+        if (total !== expectedTotal || (expectedPrices !== null
+          && quotes.some((offer, index) => offer.price !== expectedPrices[index]))) fail("changed");
+        if (current.kafra < total) fail("funds");
+        const used = new Set(current.inventory.map(item => item.uid));
+        const next = kind === "gear"
+          ? { inventory: [...current.inventory, ...quotes.map(offer => buildGear(offer, used))] }
+          : { cards: { ...current.cards, ...Object.fromEntries(ids.map(id => [id, 1])) } };
+        sync(saveStash, { ...current, ...next, kafra: current.kafra - total });
+        return { kind, quantity: ids.length, price: total };
       });
     },
     buyCard(characterId, id, quantity = 1) {
@@ -365,6 +427,7 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
     unavailable: () => tr("Este personaje no puede usarlo.", "This character cannot use this item.", "此角色無法使用這件物品。", "Este personagem não pode usar este item.", "このキャラクターは装備できません。"),
     funds: () => tr("No tienes suficientes Puntos Kafra.", "Not enough Kafra Points.", "卡普拉點數不足。", "Pontos Kafra insuficientes.", "カプラポイントが足りません。"),
     busy: () => tr("Otra compra está en curso.", "Another purchase is in progress.", "另一筆交易正在處理。", "Outra compra está em andamento.", "別の購入を処理中です。"),
+    changed: () => tr("La colección ha cambiado. Revisa la compra.", "The collection changed. Review the purchase.", "收藏或價格已變更，請重新確認購買。", "A coleção mudou. Reveja a compra.", "コレクションが変わりました。購入内容を確認してください。"),
     failed: () => tr("No se pudo completar la operación.", "The transaction could not be completed.", "無法完成這筆交易。", "Não foi possível concluir a operação.", "処理を完了できませんでした。"),
   };
   const errorText = (error) => (errors[error?.code] ?? errors.failed)();
@@ -424,8 +487,11 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
       name: tr("Nombre", "Name", "名稱", "Nome", "名前"),
     };
     const sortControl = `<label class="sc-sort">${escapeHTML(sortLabel)} <select data-sc-sort>${Object.entries(sortOptions).map(([key, title]) => `<option value="${key}"${sort === key ? " selected" : ""}>${escapeHTML(title)}</option>`).join("")}</select></label>`;
-    const cardCounts = [1,2,3,4,5,6,7,8,9,10,20,50,100];
-    const quantityControl = category === "card" ? `<label class="sc-sort">${escapeHTML(tr("Cantidad","Quantity","購買數量","Quantidade","購入数"))} <select data-sc-quantity>${cardCounts.map(count=>`<option value="${count}"${quantity===count?" selected":""}>${count}</option>`).join("")}</select></label>` : "";
+    const cardCounts = [...new Set([1,2,3,4,5,6,7,8,9,10,20,50,100,cardCount])].sort((a,b)=>a-b);
+    const quantityLabel = tr("Cantidad","Quantity","購買數量","Quantidade","購入数");
+    const customLabel = tr("Cantidad exacta","Exact quantity","自訂數量","Quantidade exata","指定数量");
+    const applyLabel = tr("Aplicar","Apply","套用","Aplicar","適用");
+    const quantityControl = category === "card" ? `<label class="sc-sort">${escapeHTML(quantityLabel)} <select data-sc-quantity>${cardCounts.map(count=>`<option value="${count}"${quantity===count?" selected":""}>${count}</option>`).join("")}</select></label><label class="sc-sort">${escapeHTML(customLabel)} <input type="number" min="1" max="100" step="1" value="${cardCount}" data-sc-custom-quantity aria-label="${escapeHTML(customLabel)}"><button type="button" class="ro-btn small" data-sc-apply-quantity>${escapeHTML(applyLabel)}</button></label>` : "";
     const chip = (attr, value, selected, text) => `<button class="inv-chip${selected ? " active" : ""}" ${attr}="${escapeHTML(value)}" aria-pressed="${selected}">${escapeHTML(text)}</button>`;
     const slots = category === "gear" ? '<div class="inv-filters">' +
       chip("data-sc-slot", "", !slot, tr("Todo", "All slots", "全部部位", "Todos", "全装備部位")) +
@@ -456,7 +522,9 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
     const empty = tr("Nada para este filtro.", "No matching items.", "沒有符合條件的物品。", "Nenhum item correspondente.", "該当するアイテムがありません。");
     const visibleCount = entries.filter(entry => `${label(category, entry.id)} ${entry.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())).length;
     const countLabel = tr("Resultados", "Results", "搜尋結果", "Resultados", "検索結果");
-    adapters.showDialog(title(), `<div class="standalone-collection"><div class="inv-filters">${tabs}</div>${search}${slots}${filters}${sortControl}${quantityControl}<p class="muted sc-count" aria-live="polite">${escapeHTML(countLabel)}: <span data-sc-count>${visibleCount}</span> / ${source.length}</p>${note ? `<p class="muted">${escapeHTML(note)}</p>` : ""}<div class="ore-list">${rows}<p data-sc-empty${visibleCount ? " hidden" : ""}>${escapeHTML(empty)}</p></div><p>${escapeHTML(tr("Puntos Kafra", "Kafra Points", "卡普拉點數", "Pontos Kafra", "カプラポイント"))}: <b>${escapeHTML(amount(catalog.balance))}</b></p>${message ? `<p${error ? ' class="error"' : ""}>${escapeHTML(message)}</p>` : ""}</div>`, backOptions());
+    const batchLabel = tr("Comprar faltantes", "Buy missing items", "批次購買未持有物品", "Comprar faltantes", "未所持品をまとめて購入");
+    const batchControl = '<p><button class="ro-btn small" data-sc-batch>' + escapeHTML(batchLabel) + '</button></p>';
+    adapters.showDialog(title(), `<div class="standalone-collection"><div class="inv-filters">${tabs}</div>${search}${slots}${filters}${sortControl}${quantityControl}${batchControl}<p class="muted sc-count" aria-live="polite">${escapeHTML(countLabel)}: <span data-sc-count>${visibleCount}</span> / ${source.length}</p>${note ? `<p class="muted">${escapeHTML(note)}</p>` : ""}<div class="ore-list">${rows}<p data-sc-empty${visibleCount ? " hidden" : ""}>${escapeHTML(empty)}</p></div><p>${escapeHTML(tr("Puntos Kafra", "Kafra Points", "卡普拉點數", "Pontos Kafra", "カプラポイント"))}: <b>${escapeHTML(amount(catalog.balance))}</b></p>${message ? `<p${error ? ' class="error"' : ""}>${escapeHTML(message)}</p>` : ""}</div>`, backOptions());
     const dialog = root();
     dialog?.querySelectorAll("[data-sc-category]").forEach((button) => {
       button.onclick = () => {
@@ -486,6 +554,51 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
       const kind = category;
       button.onclick = () => buy(kind, Number(button.dataset.scBuy), quantity);
     });
+    const batchButton = dialog?.querySelector("[data-sc-batch]");
+    if (batchButton) batchButton.onclick = () => {
+      if (!active) return;
+      const kind = category;
+      const needle = query.toLocaleLowerCase().trim();
+      const missing = entries.filter(entry => entry.owned + (entry.socketed ?? 0) === 0
+        && `${label(kind, entry.id)} ${entry.id}`.toLocaleLowerCase().includes(needle));
+      if (!missing.length) { render(empty); return; }
+      // Preserve the player's current sort; when the full batch exceeds the
+      // wallet, purchase the affordable subset and preview every chosen item.
+      const selected = [];
+      let remaining = catalog.balance;
+      for (const entry of missing) {
+        if (entry.price <= remaining) { selected.push(entry); remaining -= entry.price; }
+      }
+      if (!selected.length) { render(errors.funds(), true); return; }
+      const total = catalog.balance - remaining;
+      if (!isAmount(total)) { render(errors.failed(), true); return; }
+      const omitted = missing.length - selected.length;
+      const summary = omitted
+        ? tr("Compra parcial según el orden actual", "Partial purchase in current sort order", "預算內部分購買（依目前排序選取）", "Compra parcial na ordem atual", "現在の並び順で予算内購入")
+        : tr("Una unidad de cada artículo", "One of each item", "每種購買 1 件（目前篩選結果）", "Uma unidade de cada item", "各アイテムを1個ずつ");
+      const budgetNote = omitted ? '<p class="muted">' + escapeHTML(tr(
+        `${omitted} artículos omitidos por presupuesto.`, `${omitted} items skipped for insufficient funds.`,
+        `因點數不足，略過 ${omitted} 件物品。`, `${omitted} itens ignorados por falta de pontos.`,
+        `残高不足で${omitted}件を除外しました。`)) + '</p>' : "";
+      const confirm = tr("Confirmar compra", "Confirm purchase", "確認購買", "Confirmar compra", "購入を確定");
+      const cancel = tr("Cancelar", "Cancel", "取消", "Cancelar", "キャンセル");
+      const list = selected.map(entry => '<li>' + escapeHTML(label(kind, entry.id)) + ' · ' + escapeHTML(amount(entry.price)) + '</li>').join("");
+      let pending = true;
+      adapters.showDialog(title(), '<div class="standalone-collection"><p>' + escapeHTML(summary)
+        + ' · ' + selected.length + '</p>' + budgetNote + '<ul>' + list + '</ul><p><b>' + escapeHTML(tr("Total","Total","總價","Total","合計"))
+        + ': ' + escapeHTML(amount(total)) + '</b></p></div>', [
+        {label: confirm, primary:true, run: () => {
+          if (!active || !pending) return;
+          pending = false;
+          try {
+            const result = store.buyMissing(characterId, kind, selected.map(entry => entry.id),
+              total, selected.map(entry => entry.price));
+            render(tr("Añadido a tu colección.", "Added to your collection.", "已加入收藏。", "Adicionado à sua coleção.", "コレクションに追加しました。") + " ×" + result.quantity);
+          } catch (error) { render(errorText(error), true); }
+        }},
+        {label: cancel, run: () => { pending = false; render(); }},
+      ]);
+    };
     const wrapper = dialog?.querySelector(".standalone-collection");
     if (wrapper) wrapper.scrollTop = previousScroll;
     const sortInput = dialog?.querySelector("[data-sc-sort]");
@@ -503,6 +616,24 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
       render();
       root()?.querySelector("[data-sc-quantity]")?.focus();
     };
+    const customInput = dialog?.querySelector("[data-sc-custom-quantity]");
+    const applyQuantity = dialog?.querySelector("[data-sc-apply-quantity]");
+    const applyCustom = () => {
+      const count = Number(customInput.value);
+      if (!Number.isSafeInteger(count) || count < 1 || count > 100 || !customInput.checkValidity()) {
+        customInput.reportValidity();
+        return;
+      }
+      cardCount = count;
+      render();
+      root()?.querySelector("[data-sc-custom-quantity]")?.focus();
+    };
+    if (customInput && applyQuantity) {
+      applyQuantity.onclick = applyCustom;
+      customInput.onkeydown = event => {
+        if (event.key === "Enter") { event.preventDefault(); applyCustom(); }
+      };
+    }
     const input = dialog?.querySelector("[data-sc-search]");
     const filterSearch = () => {
       if (!active || !input) return;

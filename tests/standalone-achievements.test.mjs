@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import {recordStandaloneStageRun} from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
 
 const main = readFileSync(new URL("../ro-survivors-frontend-2026-12-02/build/main-B5fPZH1M.js", import.meta.url), "utf8");
 function extract(start, end) {
@@ -22,7 +23,7 @@ function fixture({ saved = null, mvps = [], record = {} } = {}) {
     js: () => [structuredClone(hero)], aC: () => structuredClone(achievements),
     ad: state => { achievements = structuredClone(state); },
     oC: state => notifications.push(structuredClone(state)), syncStandaloneShadowDye() {},
-    isStandaloneGame: () => true, _e: () => ({ rank: 2 }),
+    isStandaloneGame: () => true, _e: () => ({ rank: 2 }), recordStandaloneStageRun,
     pt: { pyramid: { bosses: [{ id: "ghostring" }, { id: "deviling" }, { id: "osiris" }] } },
     Qu: (level, exp, gain) => [level, exp + gain], Wi: () => 50,
     kh: 99, Zr() {}, xh() {}, YI() {}, hB() {}, z_() {}, $o: n => n, hk: n => n,

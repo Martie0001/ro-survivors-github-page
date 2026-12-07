@@ -7,7 +7,7 @@ import {chromium} from "playwright";
 
 const repo=fileURLToPath(new URL("../",import.meta.url)),results=new URL("../test-results/",import.meta.url);
 await mkdir(results,{recursive:true});
-const server=spawn("python3",["serve_local.py","--no-browser","--port","0"],{cwd:repo});
+const server=spawn(process.env.PYTHON_PATH??"python3",["serve_local.py","--no-browser","--port","0"],{cwd:repo});
 const url=await new Promise((resolve,reject)=>{
   let output="";const timeout=setTimeout(()=>reject(Error("Test server did not start")),10000);
   server.stdout.on("data",data=>{output+=data;const match=output.match(/http:\/\/127\.0\.0\.1:\d+\//);if(match){clearTimeout(timeout);resolve(match[0]);}});
@@ -48,6 +48,7 @@ try{
   const context=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:"block"});
   const page=await context.newPage(),errors=[],requests=[];
   page.on("pageerror",e=>{errors.push(e.message);console.error("Page error:",e.stack);});
+  page.on("console",message=>{if(message.text().includes("[local tower]"))console.log(message.text());});
   page.on("request",r=>{if(/\/api\/(?:endless|ladder)/.test(r.url()))requests.push(r.url());});
   const main=await readFile(new URL("../ro-survivors-frontend-2026-12-02/build/main-B5fPZH1M.js",import.meta.url),"utf8");
   await page.route("**/build/main-B5fPZH1M.js",r=>r.fulfill({contentType:"text/javascript",body:main+hook}));
@@ -72,7 +73,57 @@ try{
   assert.equal(await page.locator('#tk-nav [data-tab="ladder"]').count(),1);
   await page.locator('#tk-nav [data-tab="ladder"]').click();
   assert.equal(await page.locator('#tk-detail .tk-lrow').count(),0);
-  if(process.argv.includes('--records-only')){
+  if(process.argv.includes('--save-retry-only')){
+    const key="ro-survivors.characters.v1";
+    const raw=()=>page.evaluate(key=>localStorage.getItem(key),key);
+    const fail=()=>page.evaluate(key=>{
+      const set=Storage.prototype.setItem;
+      window.__restoreTowerStorage=()=>{Storage.prototype.setItem=set};
+      Storage.prototype.setItem=function(k,v){if(k===key)throw new DOMException("test quota","QuotaExceededError");return set.call(this,k,v)};
+    },key);
+    const restore=()=>page.evaluate(()=>window.__restoreTowerStorage());
+    await page.evaluate(async()=>{const t=window.__towerTest;t.hideOver();await t.start();t.choose();for(let i=0;i<40;i++)t.world().tick(1/20);});
+    const beforeSuspend=await raw();
+    await fail();
+    try{
+      await page.evaluate(()=>window.__towerTest.suspend());
+      await page.locator("#npc-dialog").waitFor({state:"visible"});
+      assert.match(await page.locator("#npc-text").innerText(),/Tower progress was not saved|無盡塔進度尚未完整儲存|No se ha guardado el progreso/);
+      assert.equal(await raw(),beforeSuspend);
+      assert.equal(await page.evaluate(()=>!!window.__towerTest.world()&&!!window.__towerTest.transport()),true);
+    }finally{await restore()}
+    await page.locator("#npc-options button").last().click();
+    assert.equal(await page.evaluate(()=>window.__towerTest.world()===null),true);
+    assert.ok(await page.evaluate(()=>window.__towerTest.store.info("tower-browser").suspended));
+    await page.locator("#npc-options button").last().click();
+    await page.evaluate(async()=>{const t=window.__towerTest;t.hideOver();await t.start(null,{rechoose:false});});
+    const beforeFloor=await raw();
+    await fail();
+    try{
+      const progress=await page.evaluate(()=>window.__towerTest.clearThrough(1));
+      assert.equal(progress.cleared,1);
+      assert.equal(await raw(),beforeFloor);
+      await page.evaluate(()=>window.__towerTest.settle(false,true));
+      await page.locator("#npc-dialog").waitFor({state:"visible"});
+      assert.match(await page.locator("#npc-text").innerText(),/Tower progress was not saved|無盡塔進度尚未完整儲存|No se ha guardado el progreso/);
+      assert.equal(await raw(),beforeFloor);
+      assert.equal(await page.evaluate(()=>!!window.__towerTest.world()&&!!window.__towerTest.transport()),true);
+    }finally{await restore()}
+    console.log('Before retry',await page.locator('#npc-options').innerText());
+    await page.locator("#npc-options button").last().click();
+    console.log('After retry',await page.evaluate(()=>({world:window.__towerTest.world()?.state,transport:!!window.__towerTest.transport(),dialog:document.querySelector('#npc-dialog').className,message:document.querySelector('#npc-text').innerText,gameover:document.querySelector('#gameover').className,info:window.__towerTest.store.info('tower-browser')})));
+    await page.locator("#gameover").waitFor({state:"visible",timeout:3000});
+    const progress=await page.evaluate(()=>window.__towerTest.store.info("tower-browser"));
+    assert.equal(progress.progress.earned,1);
+    assert.equal(progress.floors.next,2);
+    const after=await raw();
+    await page.evaluate(()=>window.__towerTest.settle(false,true));
+    assert.equal(await raw(),after);
+    assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);
+    report.saveRetry={suspensionRetry:true,failedFloorPreserved:true,finishRetry:true,points:1,nextFloor:2,noDuplicate:true,pageErrors:errors,remoteTowerRequests:requests};
+    await writeFile(new URL("standalone-tower-save-retry-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: tower save retries.",JSON.stringify(report.saveRetry));
+  }else if(process.argv.includes('--records-only')){
   await page.evaluate(()=>{
     const t=window.__towerTest,c=t.st('tower-browser');
     t.io({...c,endless:{...c.endless,best:12,bestScore:600}});
