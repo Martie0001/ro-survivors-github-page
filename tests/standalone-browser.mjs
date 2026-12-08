@@ -4,9 +4,10 @@ import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { STANDALONE_GEAR_IDS, STANDALONE_CARD_IDS, ARENA_PRIZE_CARD } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
+import { STANDALONE_GEAR_IDS, STANDALONE_CARD_IDS, ARENA_PRIZE_CARD, STANDALONE_STAGE_ENCOUNTERS } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
 import { verifyTalentGates } from "./talent-gates-browser.mjs";
 import { verifyPyramid } from "./pyramid-browser.mjs";
+import { PYRAMID_ENCOUNTERS, PYRAMID_WAVES } from "../ro-survivors-frontend-2026-12-02/standalone-pyramid.js";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const results = new URL("../test-results/", import.meta.url);
@@ -39,7 +40,7 @@ window.__roTest={
  saveLocalJewelSocket,jewelRecipeTable,nativeJewelRecipes:()=>Gr,Vu,pg,Eh,tx,app:Es,scene:()=>re,getWorld:()=>W,close:cl,start:Zi,An,normalizeDifficulty:Sn,
  expectedJobProgress:(c,gain)=>Qu(c.jobLevel,c.jobExp,gain,xh,Wi(c.job)),
  settle:Pc,saveRun:kI,savedRun:Ah,discardRun:V1,pauseBattle:_c,hideGameover:()=>ve('gameover'),arenaPrize:eB,openMailbox:C9,openPresets:k9,presetSnapshot:v9,
- hideSplash:()=>Gt.hide(),showOptions:Df,openWiki:i3,showStages:EG,stageEntries:()=>We.map((s,i)=>({id:s.id,i,map:!!s.map,season:!!s.season})),saveStandaloneStash,
+ hideSplash:()=>Gt.hide(),showOptions:Df,openWiki:i3,showStages:EG,showDifficulty:Hg,stageTimeline:standaloneStageTimeline,stageEntries:()=>We.map((s,i)=>({id:s.id,i,map:!!s.map,season:!!s.season})),saveStandaloneStash,
  make(job,id='browser-test',gender='m'){
   const c={...OI(job),id,name:'測試角色',slot:0,job,look:{gender,hair:1,hairColor:0,cloth:0},
    record:II(),createdAt:Date.now(),level:60,jobLevel:50};
@@ -92,7 +93,290 @@ try {
     throw error;
   }
 
-  if (process.argv.includes("--battle-defaults-only")) {
+  if (process.argv.includes("--story-flow-only")) {
+    page.on("console",m=>{if(m.text().startsWith("Story checkpoint:"))console.log(m.text());});
+    const indexes=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("swordsman","story-flow");
+      t.showStages(c,()=>{},{});
+      return {sunken:t.We.findIndex(s=>s.story==="sunken_story"),castle:t.We.findIndex(s=>s.id==="prt_castle")};
+    });
+    for(const [key,id,count] of [["sunken","sunken_story",4],["castle","prt_castle",3]]){
+      await page.locator(`#stg-list [data-i="${indexes[key]}"]`).click();
+      const guide=page.locator(`[data-story-guide="${id}"]`);
+      await guide.locator("summary").click();
+      assert.equal(await guide.locator("li").count(),count);
+      assert.equal(await guide.locator("li").first().isVisible(),true);
+    }
+    await page.locator("#stg-close").click();
+    report.storyFlow=await page.evaluate(async()=>{
+      const t=window.__roTest;
+      const c=t.st("story-flow");
+      t.close();await t.start(c,undefined,{...t.An,bank:1},"sunken_story");
+      let w=t.getWorld();await w.world3d.whenReady();
+      let story=w.story;await story.ready;
+      const picked=[];
+      const advanceUntil=async(predicate,label)=>{
+        let picks=0;
+        for(let i=0;i<4000;i++){
+          if(predicate()){console.info("Story checkpoint:",label);return;}
+          story.update(.15);
+          if(story.sayDone){story.advance();story.advance();}
+          const picker=document.querySelector("#picker:not(.hidden):not(.closing)");
+          if(picker){
+            const card=picker.querySelector(".pk-slot:not([aria-hidden]) .pk-card");
+            if(card){
+              if(++picks>4)throw Error(label+": picker did not complete");
+              await new Promise(r=>setTimeout(r,1000));
+              picked.push(card.querySelector(".pk-name")?.textContent);
+              window.dispatchEvent(new KeyboardEvent("keydown",{key:"1"}));
+              await new Promise(r=>setTimeout(r,900));
+            }
+          }
+          if(i%50===0)await new Promise(r=>setTimeout(r,0));
+          else await Promise.resolve();
+        }
+        throw Error(label+": "+story.phase+"/"+w.state);
+      };
+      await advanceUntil(()=>story.phase==="explore"&&w.state==="playing","Native intro");
+      // Drive real scene triggers at controlled player coordinates. Skip the
+      // separate skill-choice UI in this fixture only, not the story script.
+      w.storyLevels=(n,items,done)=>done?.();
+      [w.player.x,w.player.y]=[story.target.x,story.target.y];story.checkPhase(.1);
+      await advanceUntil(()=>story.phase==="rescue"&&w.state==="playing"&&story.target,"Kidnap sequence");
+      [w.player.x,w.player.y]=[story.target.x,story.target.y];story.checkPhase(.1);
+      await advanceUntil(()=>story.phase==="ghostring"&&w.state==="playing"&&story.boss,"Ghostring encounter");
+      if(story.boss.def.id!=="ghostring")throw Error("Wrong rescue boss");
+      w.forceKill(story.boss);
+      if(story.phase!=="freeing"||w.state!=="cutscene")throw Error("Rescue did not immediately lock the phase");
+      if(!w.gate)throw Error("Native basement gate missing");
+      w.gate.crossed=true;story.checkPhase(.1);
+      if(!w.lowerFloor||story.phase!=="freeing")throw Error("Basement triggered during rescue delay");
+      w.gate.crossed=false;
+      await advanceUntil(()=>story.phase==="descend"&&w.state==="playing","Rescue completion");
+      if(!story.following||!story.target)throw Error("Companion or descent quest missing");
+      w.gate.crossed=true;story.checkPhase(.1);
+      if(story.phase!=="barrier")throw Error("Basement quest did not activate after rescue");
+      [w.player.x,w.player.y]=[story.target.x,story.target.y];story.checkPhase(.1);
+      await advanceUntil(()=>story.phase==="locks"&&w.state==="playing","Barrier dialogue");
+      for(let i=0;i<3;i++){
+        const lock=story.locks[i];
+        [w.player.x,w.player.y]=[lock.x,lock.y];
+        await advanceUntil(()=>lock.on&&w.state==="playing","Rune "+(i+1));
+        if(story.locks.filter(l=>l.on).length!==i+1)throw Error("Wrong rune count");
+      }
+      if(story.phase!=="enter")throw Error("Drake door did not unlock");
+      [w.player.x,w.player.y]=[story.target.x,story.target.y];story.checkPhase(.1);
+      await advanceUntil(()=>story.phase==="drake"&&w.state==="playing"&&story.boss,"Drake intro");
+      if(story.boss.def.id!=="drake"||story.boss.hpFloor<=0)throw Error("Wrong native Drake encounter");
+      // Damage through the native engine; the boss floor must trigger the ending.
+      w.damageEnemy(story.boss,story.boss.maxHp*10,{part:"test",fromX:w.player.x,fromY:w.player.y});
+      await advanceUntil(()=>w.state==="over","Drake ending and reward");
+      if(!w.mvpsKilled.includes("drake")||w.storyLoot?.length!==1)throw Error("Drake clear or reward missing");
+      const sunkenLoot=w.storyLoot[0].id;
+      const sunkenSaved=t.st(c.id);
+      // Drake escapes during the original story; only the separate combat
+      // stage may credit his permanent MVP defeat and unlock the next map.
+      if(!sunkenSaved.stagesCleared?.includes("sunken_story")||sunkenSaved.mvpsDefeated?.includes("drake")||!sunkenSaved.inventory.some(i=>i.itemId===sunkenLoot)||t.R3(sunkenSaved,"sunken_story").length)throw Error("Sunken settlement or one-time reward lock mismatch: "+JSON.stringify({stages:sunkenSaved.stagesCleared,mvps:sunkenSaved.mvpsDefeated,reward:sunkenSaved.inventory.some(i=>i.itemId===sunkenLoot),remaining:t.R3(sunkenSaved,"sunken_story").length}));
+      t.close();
+      const castleChar=t.make("swordsman","castle-story-flow");
+      await t.start(castleChar,undefined,{...t.An,bank:1},"prt_castle");
+      w=t.getWorld();await w.world3d.whenReady();story=w.story;await story.ready;
+      w.storyLevels=(n,items,done)=>done?.();
+      await advanceUntil(()=>story.phase==="defend"&&w.state==="playing","Castle wedding and assault");
+      if(!w.enemies.some(e=>!e.dead&&["orc_warrior","orc_lady"].includes(e.def.id)))throw Error("Native assault mobs missing");
+      // Controlled game time, not a full real-time survival playthrough.
+      w.time=89;story.update(.1);
+      if(story.phase!=="defend")throw Error("Assault ended early");
+      w.time=90;story.update(.1);
+      await advanceUntil(()=>w.state==="over","Castle elite rescue, promotion and reward");
+      if(!w.mvpsKilled.includes("high_orc")||!w.promotion||w.storyLoot?.length!==1)throw Error("Castle clear, promotion or reward missing");
+      const castleSaved=t.st(castleChar.id),castleLoot=w.storyLoot[0].id;
+      if(castleSaved.job!==w.promotion||!castleSaved.stagesCleared?.includes("prt_castle")||!castleSaved.mvpsDefeated?.includes("high_orc")||!castleSaved.inventory.some(i=>i.itemId===castleLoot)||t.R3(castleSaved,"prt_castle").length)throw Error("Castle settlement or one-time reward lock missing");
+      const out={intro:true,kidnap:true,ghostring:true,rescuePhaseGuard:true,descent:true,runes:3,drake:true,sunkenLoot,castleAssault:true,promotion:w.promotion,castleLoot,picked,settlementPersisted:true,oneTimeRewardLock:true,guideCount:2,controlledCoordinates:true,controlledCombatAndTime:true,skillChoicesBypassed:true};
+      t.close();return out;
+    });
+    assert.deepEqual(errors,[]);
+    await writeFile(new URL("standalone-story-flow-browser.json",results),JSON.stringify(report,null,2));
+    console.log("Passed: native Sunken Ship and Prontera Castle story flows, settlement and one-time rewards.",JSON.stringify(report.storyFlow));
+  } else if (process.argv.includes("--encounter-resume-only")) {
+    report.encounterResume=await page.evaluate(async (cue)=>{
+      const t=window.__roTest;
+      const c=t.make("knight","encounter-resume");
+      await t.start(c,undefined,{...t.An,bank:1},"prontera");
+      let w=t.getWorld();await w.world3d.whenReady();
+      w.god=true;w.nextBoss=1;w.nextHordeAt=Infinity;
+      w.walk?.updateFlow(w.player.x,w.player.y);
+      w.time=cue.from;
+      w.spawn(2);
+      w.spawn(.05);
+      const snap=w.snapshot();
+      if(snap.standaloneEncounter?.from!==cue.from||snap.standaloneEncounter.lastAt!==cue.from)
+        throw Error("Elite encounter cooldown missing from actual snapshot: "+JSON.stringify({time:w.time,waveTime:w.waveTime,key:w.localEncounterKey,last:w.localEncounterLastAt,saved:snap.standaloneEncounter,stage:w.stageId,closeAt:w.closeAt,bossArena:w.bossArena,spawnHold:w.spawnHold,lullUntil:w.lullUntil,enemies:w.enemies.length}));
+      t.close();
+      await t.start(t.st(c.id),snap,{...t.An,bank:1},"prontera");
+      w=t.getWorld();await w.world3d.whenReady();
+      w.god=true;w.nextBoss=1;w.nextHordeAt=Infinity;
+      w.walk?.updateFlow(w.player.x,w.player.y);
+      if(w.localEncounterKey!==cue.from||w.localEncounterLastAt!==cue.from)
+        throw Error("Elite encounter cooldown was not restored");
+      const spawned=[],announced=[];
+      const spawn=w.spawnEnemy.bind(w),announce=w.events.onAnnounce.bind(w.events);
+      w.spawnEnemy=(...args)=>{const enemy=spawn(...args);if(enemy&&args[4]===true)spawned.push(enemy.def.id);return enemy;};
+      w.events.onAnnounce=(name)=>{announced.push(name);announce(name);};
+      w.spawn(2);
+      if(spawned.length||announced.length)throw Error("Saved elite encounter restarted immediately");
+      w.time+=12;
+      w.spawn(2);
+      if(spawned.length!==1||spawned[0]!==cue.leader||announced.length)
+        throw Error("Elite encounter did not resume after its original cooldown: "+JSON.stringify({spawned,announced,time:w.time,waveTime:w.waveTime,last:w.localEncounterLastAt,enemies:w.enemies.length,spawnHold:w.spawnHold,closeAt:w.closeAt}));
+      const output={stage:"prontera",windowStart:cue.from,savedLastAt:snap.standaloneEncounter.lastAt,
+        resumedLastAt:w.localEncounterLastAt,forcedSpawnsAfterResume:spawned.length,duplicateAnnouncements:announced.length};
+      t.close();return output;
+    },STANDALONE_STAGE_ENCOUNTERS.prontera[0]);
+    assert.deepEqual(errors,[]);
+    console.log("Passed: native standalone elite encounter cooldown survives browser resume.",JSON.stringify(report.encounterResume));
+  } else if (process.argv.includes("--stage-encounters-only")) {
+    report.stageEncounters = [];
+    const selected = process.argv.find(arg => arg.startsWith("--stages="))?.slice(9).split(",");
+    if (selected) assert.ok(selected.every(id=>Object.hasOwn(STANDALONE_STAGE_ENCOUNTERS,id)));
+    for (const [stageId, cues] of Object.entries(STANDALONE_STAGE_ENCOUNTERS)) {
+      if (selected && !selected.includes(stageId)) continue;
+      const result = await page.evaluate(async ({stageId,cues}) => {
+        const t=window.__roTest;
+        t.close();
+        const c=t.make("knight","encounters-"+stageId);
+        await t.start(c,undefined,{...t.An,bank:1},stageId);
+        const w=t.getWorld(); await w.world3d.whenReady();
+        // Exercise the actual spawn loop at controlled game times without
+        // playing the entire stage or changing any shipped game code.
+        w.god=true; w.nextHordeAt=Infinity;
+        w.walk?.updateFlow(w.player.x,w.player.y);
+        const throne=stageId==="goblin_throne";
+        if(throne){
+          w.time=1; w.spawn(.05);
+          if(!w.bosses.some(b=>b.def.id==="goblin_king_t"&&!b.dead))throw Error("Native throne boss did not spawn");
+        }else w.nextBoss=w.script.bosses.length;
+        const spawns=[], banners=[];
+        const original=w.spawnEnemy.bind(w),announce=w.events.onAnnounce.bind(w.events);
+        w.spawnEnemy=(...args)=>{
+          const enemy=original(...args);
+          if(enemy&&!enemy.def.boss)spawns.push({id:enemy.def.id,forced:args[4]===true,elite:!!enemy.elite,
+            reachable:!w.walk||w.walk.reachable(enemy.x,enemy.y)});
+          return enemy;
+        };
+        w.events.onAnnounce=(...args)=>{banners.push(args[0]);announce(...args);};
+        const windows=[];
+        for(const cue of cues){
+          const wave=w.script.waves.find(row=>cue.from>=row.from&&cue.from<row.to);
+          w.time=cue.from;
+          if(throne){
+            w.fadeMobs(); // Isolate each controlled-time sample from earlier hordes.
+            // The native royal duel suppresses both ordinary and wall-horde spawns.
+            w.spawnHold=true; w.nextHordeAt=w.time;
+            const held=spawns.length;
+            w.spawn(2);
+            if(spawns.length!==held)throw Error("Throne reinforcement spawned during duel");
+            w.spawnHold=false; w.nextHordeAt=Infinity;
+          }
+          const begin=spawns.length;
+          w.spawn(2);
+          w.spawn(.05);
+          const first=spawns.slice(begin);
+          w.time=cue.from+12;
+          const next=spawns.length;
+          w.spawn(2);
+          const second=spawns.slice(next);
+          let horde=[];
+          if(throne){
+            const hordeStart=spawns.length;
+            w.nextHordeAt=w.time; w.spawn(0); w.nextHordeAt=Infinity;
+            horde=spawns.slice(hordeStart);
+          }
+          windows.push({cue:cue.leader,pool:wave.pool,first,second,horde,banner:cue.name});
+        }
+        t.close();
+        return {stageId,windows,banners};
+      },{stageId,cues});
+      for(const row of result.windows){
+        assert.equal(result.banners.filter(x=>x===row.banner).length,1);
+        if(stageId==="goblin_throne"){
+          assert.ok(row.horde.length>0,"Actual wall horde must spawn");
+          assert.ok(row.horde.every(x=>row.pool.includes(x.id)&&x.reachable),"Wall horde must use current wave and reachable positions");
+        }
+        for(const sample of [row.first,row.second]){
+          const forced=sample.filter(x=>x.forced);
+          assert.equal(forced.length,1,`${stageId} ${row.cue} elite count`);
+          assert.equal(forced[0].id,row.cue);
+          assert.ok(forced[0].elite&&forced[0].reachable);
+          assert.ok(sample.some(x=>!x.forced),`${stageId} ${row.cue} ordinary waves`);
+          assert.ok(sample.every(x=>row.pool.includes(x.id)));
+        }
+      }
+      report.stageEncounters.push({stageId,windows:result.windows.length,banners:result.banners.length});
+    }
+    assert.deepEqual(errors,[]);
+    console.log("Passed: standalone stage wave pools and "+report.stageEncounters.reduce((n,row)=>n+row.windows,0)+" native elite encounter windows.",JSON.stringify(report.stageEncounters));
+    await context.close();
+  } else if (process.argv.includes("--stage-timeline-only")) {
+    const entries=await page.evaluate(()=>{
+      const t=window.__roTest,c=t.make("knight","timeline-test");
+      t.showStages(c,()=>{},{});
+      return t.stageEntries().filter(s=>!s.season).map(s=>{const stage=t.stage(s.id);return {...s,
+        waves:stage.waves.filter(w=>w.from<stage.runLength).map(w=>w.from),
+        bosses:stage.throne?[]:(stage.bosses??[]).filter(b=>b.t>=0&&b.t<=stage.runLength).map(b=>b.t),
+        rare:stage.rare?.t>=0&&stage.rare.t<=stage.runLength&&!stage.throne?stage.rare.t:null};});
+    });
+    let count=0;
+    for(const entry of entries){
+      await page.locator(`#stg-list [data-i="${entry.i}"]`).click();
+      const cues=entry.id==="pyramid"?PYRAMID_ENCOUNTERS:STANDALONE_STAGE_ENCOUNTERS[entry.id];
+      const timeline=page.locator(`[data-stage-timeline="${entry.id}"]`);
+      if(!cues){assert.equal(await timeline.count(),0);continue;}
+      await timeline.locator("summary").click();
+      assert.deepEqual(await timeline.locator("[data-wave-from]").evaluateAll(rows=>rows.map(row=>Number(row.dataset.waveFrom))),entry.waves);
+      assert.deepEqual(await timeline.locator("[data-encounter-from]").evaluateAll(rows=>rows.map(row=>Number(row.dataset.encounterFrom))),cues.map(c=>c.from));
+      assert.deepEqual(await timeline.locator("[data-boss-at]").evaluateAll(rows=>rows.map(row=>Number(row.dataset.bossAt))),entry.bosses);
+      assert.deepEqual(await timeline.locator("[data-rare-at]").evaluateAll(rows=>rows.map(row=>Number(row.dataset.rareAt))),entry.rare===null?[]:[entry.rare]);
+      count++;
+    }
+    await page.setViewportSize({width:390,height:844});
+    const pyramid=page.locator('[data-stage-timeline="pyramid"]');
+    assert.ok(await pyramid.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await page.locator("#stg-close").click();
+    await page.evaluate(()=>{const t=window.__roTest;t.showDifficulty(t.st("timeline-test"),"louyang");});
+    const festival=page.locator('#npc-text [data-stage-timeline="louyang"]');
+    await festival.locator("summary").click();
+    assert.equal(await festival.locator("[data-wave-from]").count(),6);
+    assert.equal(await festival.locator("[data-encounter-from]").count(),3);
+    assert.ok(await festival.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    const onlineHidden=await page.evaluate(()=>{const t=window.__roTest,old=t.setMode(()=>false);try{return t.stageTimeline("prontera")==="";}finally{t.setMode(old);}});
+    assert.equal(onlineHidden,true);
+    const pools=await page.evaluate(async()=>{
+      const t=window.__roTest;t.close();
+      await t.start(t.st("timeline-test"),undefined,{...t.An,bank:1},"pyramid");
+      const w=t.getWorld();await w.world3d.whenReady();
+      w.god=true;w.nextBoss=w.script.bosses.length;w.nextHordeAt=Infinity;
+      w.walk?.updateFlow(w.player.x,w.player.y);
+      const original=w.spawnEnemy.bind(w),spawns=[];
+      w.spawnEnemy=(...args)=>{const enemy=original(...args);if(enemy&&!enemy.def.boss&&!args[4])spawns.push(enemy.def.id);return enemy;};
+      const rows=[];
+      for(const wave of w.script.waves){
+        w.fadeMobs();w.time=wave.from+1;
+        const start=spawns.length;w.spawn(10); // Enough accumulated spawn budget even during the opening ramp.
+        rows.push({from:wave.from,ids:spawns.slice(start)});
+      }
+      t.close();return rows;
+    });
+    assert.equal(pools.length,PYRAMID_WAVES.length);
+    for(const row of pools){
+      const wave=PYRAMID_WAVES.find(w=>w.from===row.from);
+      assert.ok(row.ids.length>0,`Pyramid wave ${row.from}: no ordinary enemy`);
+      assert.ok(row.ids.every(id=>wave.pool.includes(id)),`Pyramid wave ${row.from}: unexpected enemy ${row.ids}`);
+    }
+    assert.deepEqual(errors,[]);
+    console.log("Passed: stage timeline UI",JSON.stringify({expedition:count,festival:1,pyramidPools:pools.length,mobileOverflow:false,onlineHidden}));
+    await context.close();
+  } else if (process.argv.includes("--battle-defaults-only")) {
     const id="battle-defaults-test";
     const defaults=key=>page.locator(`[data-battle-default="${key}"]`);
     const control=key=>page.locator(`[data-battle-control="${key}"]`);
@@ -1809,7 +2093,12 @@ try {
         w.renderWorld();outcomes.push({id,position,skills:brain.skills.length});t.close();
       }
     }
-    if(!t.stage('pyramid')?.map||['orc_hero','osiris','baphomet'].some(id=>t.stage('mvp_arena').bosses.some(b=>b.id===id)))throw Error('Pyramid map missing or unfinished arena encounters enabled');
+    const pyramidMap = t.stage('pyramid')?.map;
+    const challengeBosses = t.stage('mvp_arena').bosses.map(b => b.id);
+    const unavailable = ['orc_hero','baphomet'].filter(id => challengeBosses.includes(id));
+    if (!pyramidMap) throw Error('Pyramid stage map is not registered');
+    if (unavailable.length) throw Error('Unfinished challenge bosses enabled: ' + unavailable.join(', '));
+    if (!challengeBosses.includes('osiris')) throw Error('Completed Pyramid boss is missing from Ms008 challenge');
     return outcomes;
   });
 
@@ -1864,5 +2153,7 @@ try {
   console.log(`Passed: 14 second jobs, ${report.combat.reduce((n,j)=>n+j.skills,0)} skill casts, ${STANDALONE_GEAR_IDS.length} gear purchases/equips, jewels, dyes, pet, challenge, responsive UI and offline cache.`);
   }
 } finally {
-  await browser?.close();server.kill('SIGTERM');
+  // Stop the isolated HTTP server even if browser shutdown fails or stalls.
+  server.kill('SIGTERM');
+  await browser?.close();
 }

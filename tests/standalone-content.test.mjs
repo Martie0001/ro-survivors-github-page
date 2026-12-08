@@ -6,7 +6,93 @@ import {
   STANDALONE_GEAR_IDS, STANDALONE_CARD_IDS, createStandaloneArenaMailbox,
   createStandalonePresetStore, validStandalonePresets,
   getStandaloneStageRecord, recordStandaloneStageRun, listStandaloneStageRecords, persistStandaloneSettlement,
+  STANDALONE_STAGE_ENCOUNTERS, standaloneWavePool, spawnStandaloneStageEncounter,
+  snapshotStandaloneEncounter, restoreStandaloneEncounter,
 } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
+
+test("local encounter windows use native wave pools and recurring elite spawns only in standalone play", () => {
+  for(const [stageId, windows] of Object.entries(STANDALONE_STAGE_ENCOUNTERS)){
+    const announcements=[], spawns=[];
+    const game={stageId,script:{throne:stageId==="goblin_throne"},mixPool:["late_enemy"],closeAt:-1,lullUntil:0,
+      events:{onAnnounce:name=>announcements.push(name)},spawnEnemy(...args){spawns.push(args);return {}; }};
+    for(const cue of windows){
+      const wave={pool:[cue.leader]};
+      game.waveTime=game.time=cue.from-1;
+      assert.equal(spawnStandaloneStageEncounter(game,wave,2,true),false);
+      assert.equal(standaloneWavePool(game,wave,true),wave.pool);
+      assert.equal(standaloneWavePool(game,wave,false),game.mixPool);
+      game.waveTime=game.time=cue.from;
+      assert.equal(spawnStandaloneStageEncounter(game,wave,2,false),false);
+      assert.equal(spawnStandaloneStageEncounter(game,{pool:[]},2,true),false);
+      for(const flag of ["bossArena","spawnHold","isStory","coop"]){
+        game[flag]=true;
+        assert.equal(spawnStandaloneStageEncounter(game,wave,2,true),false);
+        game[flag]=false;
+      }
+      const spawn=game.spawnEnemy;
+      game.spawnEnemy=()=>null;
+      assert.equal(spawnStandaloneStageEncounter(game,wave,2,true),false);
+      game.spawnEnemy=spawn;
+      assert.equal(spawnStandaloneStageEncounter(game,wave,2,true),true);
+      assert.equal(spawnStandaloneStageEncounter(game,wave,2,true),false);
+      game.waveTime=game.time=cue.from+12;
+      assert.equal(spawnStandaloneStageEncounter(game,wave,2,true),true);
+      game.waveTime=game.time=cue.to;
+      assert.equal(spawnStandaloneStageEncounter(game,wave,2,true),false);
+      assert.deepEqual(spawns.at(-1),[cue.leader,2,true,undefined,true]);
+    }
+    assert.equal(announcements.length,windows.length);
+    assert.equal(spawns.length,windows.length*2);
+  }
+});
+
+test("reinforcement checkpoints preserve the window cooldown and reject invalid or unrelated saves", () => {
+  const cue = STANDALONE_STAGE_ENCOUNTERS.prontera[0];
+  let announcements = 0, spawns = 0;
+  const make = () => ({
+    stageId:"prontera", script:{}, closeAt:-1, lullUntil:0, waveTime:cue.from+9, time:cue.from+9,
+    events:{onAnnounce:()=>{announcements++;}},
+    spawnEnemy:()=>{spawns++;return {};},
+  });
+  const wave={pool:[cue.leader]};
+  const original=make();
+  assert.equal(spawnStandaloneStageEncounter(original,wave,1,true),true);
+  const saved=snapshotStandaloneEncounter(original,true);
+  assert.deepEqual(saved,{standaloneEncounter:{from:cue.from,lastAt:cue.from+9}});
+  const resumed=make();
+  assert.equal(restoreStandaloneEncounter(resumed,saved,true),true);
+  assert.equal(spawnStandaloneStageEncounter(resumed,wave,1,true),false);
+  assert.equal(announcements,1);
+  resumed.waveTime=resumed.time=cue.from+20;
+  assert.equal(spawnStandaloneStageEncounter(resumed,wave,1,true),false);
+  resumed.waveTime=resumed.time=cue.from+21;
+  assert.equal(spawnStandaloneStageEncounter(resumed,wave,1,true),true);
+  assert.equal(spawns,2);
+  assert.equal(announcements,1);
+  assert.deepEqual(snapshotStandaloneEncounter({...original,isStory:true},true),{});
+  assert.deepEqual(snapshotStandaloneEncounter(original,false),{});
+  assert.equal(restoreStandaloneEncounter(make(),saved,false),false);
+  assert.equal(restoreStandaloneEncounter({...make(),isStory:true},saved,true),false);
+  assert.equal(restoreStandaloneEncounter(make(),{},true),false);
+  assert.equal(restoreStandaloneEncounter(make(),{standaloneEncounter:{from:cue.from,lastAt:cue.from+30}},true),false);
+  assert.equal(restoreStandaloneEncounter({...make(),waveTime:cue.to},saved,true),false);
+  const pending=make();
+  pending.localEncounterKey=cue.from;
+  pending.localEncounterLastAt=-Infinity;
+  assert.deepEqual(snapshotStandaloneEncounter(pending,true),{standaloneEncounter:{from:cue.from,lastAt:null}});
+  const pendingResume=make();
+  assert.equal(restoreStandaloneEncounter(pendingResume,snapshotStandaloneEncounter(pending,true),true),true);
+  assert.equal(pendingResume.localEncounterLastAt,-Infinity);
+});
+
+test("Pyramid ordinary spawns respect their configured wave pool only in standalone", () => {
+  const wave={pool:["mummy"]};
+  const game={stageId:"pyramid",script:{},mixPool:["mummy","matyr","mimic"]};
+  assert.equal(standaloneWavePool(game,wave,true),wave.pool);
+  assert.equal(standaloneWavePool(game,wave,false),game.mixPool);
+  assert.equal(standaloneWavePool({...game,coop:{}},wave,true),game.mixPool);
+  assert.equal(standaloneWavePool({...game,isStory:true},wave,true),game.mixPool);
+});
 
 test("settlement writes restore the exact earlier values if any write or checkpoint removal fails", () => {
   const entries=[

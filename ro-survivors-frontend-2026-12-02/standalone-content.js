@@ -16,6 +16,117 @@ export const STANDALONE_GEAR_IDS = Object.freeze([
 ]);
 export const STANDALONE_CARD_IDS = Object.freeze([4003, 4007, 4085, 4143, 4144]);
 
+// Local stage progression uses the shipped wave pools instead of a single
+// mixed pool. Tactical reinforcements use existing enemies, stats and loot.
+export const STANDALONE_STAGE_ENCOUNTERS = Object.freeze({
+  prontera: Object.freeze([
+    {from:210,to:240,leader:"savage_babe",name:"小野豬群突襲 / Savage Babe Charge"},
+    {from:345,to:375,leader:"hornet",name:"蜂群增援 / Hornet Swarm"},
+    {from:645,to:675,leader:"baby_desert_wolf",name:"沙漠幼狼追擊 / Desert Wolf Hunt"},
+  ].map(Object.freeze)),
+  sewer: Object.freeze([
+    {from:90,to:120,leader:"tarou",name:"白鼠伏擊 / Tarou Ambush"},
+    {from:315,to:345,leader:"thief_bug_female",name:"母盜蟲增援 / Thief Bug Reinforcements"},
+    {from:525,to:555,leader:"cramp",name:"毒鼠追擊 / Cramp Pursuit"},
+  ].map(Object.freeze)),
+  sunken: Object.freeze([
+    {from:105,to:135,leader:"whisper",name:"幽靈突襲 / Whisper Ambush"},
+    {from:270,to:300,leader:"pirate_skel",name:"海盜骷髏登船 / Pirate Skeleton Boarding"},
+    {from:645,to:675,leader:"sword_fish",name:"劍魚反攻 / Sword Fish Counterattack"},
+  ].map(Object.freeze)),
+  byalan: Object.freeze([
+    {from:105,to:135,leader:"marse",name:"烏賊伏擊 / Marse Ambush"},
+    {from:315,to:345,leader:"phen",name:"馬克魚突襲 / Phen Raid"},
+    {from:645,to:675,leader:"merman",name:"人魚增援 / Merman Reinforcements"},
+  ].map(Object.freeze)),
+  payon: Object.freeze([
+    {from:120,to:150,leader:"snake",name:"蛇群伏擊 / Snake Ambush"},
+    {from:435,to:465,leader:"dragon_tail",name:"蜻蜓突襲 / Dragon Tail Raid"},
+    {from:885,to:915,leader:"nine_tail",name:"九尾狐追擊 / Nine Tail Pursuit"},
+  ].map(Object.freeze)),
+  payon_cave: Object.freeze([
+    {from:120,to:150,leader:"skel_archer",name:"骷髏弓兵伏擊 / Skeleton Archer Ambush"},
+    {from:405,to:435,leader:"bon_gun",name:"殭屍增援 / Bongun Reinforcements"},
+    {from:885,to:915,leader:"nine_tail",name:"九尾狐反攻 / Nine Tail Counterattack"},
+  ].map(Object.freeze)),
+  louyang: Object.freeze([
+    {from:105,to:135,leader:"kapha",name:"河童突襲 / Kapha Raid"},
+    {from:375,to:405,leader:"iron_fist",name:"鐵拳增援 / Iron Fist Reinforcements"},
+    {from:885,to:915,leader:"chung_e",name:"妖仙女追擊 / Chung E Pursuit"},
+  ].map(Object.freeze)),
+  geffen: Object.freeze([
+    {from:75,to:105,leader:"petite_sky",name:"飛龍突襲 / Petite Air Raid"},
+    {from:135,to:165,leader:"argos",name:"蜘蛛伏擊 / Argos Ambush"},
+    {from:245,to:275,leader:"kobold_archer",name:"犬妖弓兵增援 / Kobold Archers"},
+    {from:405,to:435,leader:"kobold_3",name:"犬妖精英反攻 / Kobold Counterattack"},
+  ].map(Object.freeze)),
+  goblin_camp: Object.freeze([
+    {from:75,to:105,leader:"goblin_3",name:"哥布靈巡邏隊 / Goblin Patrol"},
+    {from:135,to:165,leader:"goblin_4",name:"哥布靈伏擊 / Goblin Ambush"},
+    {from:245,to:275,leader:"goblin_archer",name:"哥布靈弓兵增援 / Goblin Archers"},
+    {from:330,to:360,leader:"goblin_5",name:"哥布靈精英反攻 / Goblin Counterattack"},
+  ].map(Object.freeze)),
+  // The king's native descent windows begin at 180, 360 and 540 s.
+  // Reinforce the arena between duels, never during its spawn-hold phases.
+  goblin_throne: Object.freeze([
+    {from:60,to:90,leader:"goblin_2_t",name:"王座衛隊集結 / Royal Guard Muster"},
+    {from:120,to:150,leader:"goblin_archer_t",name:"王座弓兵增援 / Royal Archer Reinforcements"},
+    {from:270,to:300,leader:"goblin_4_t",name:"王座精英反攻 / Royal Guard Counterattack"},
+    {from:450,to:480,leader:"goblin_steam",name:"蒸氣哥布靈突襲 / Steamrider Assault"},
+  ].map(Object.freeze)),
+});
+function localStageEncounters(game, standalone) {
+  return standalone && !game.coop && !game.isStory && !game.script?.story
+    && !game.script?.arena && (!game.script?.throne || game.stageId === "goblin_throne")
+    && Object.hasOwn(STANDALONE_STAGE_ENCOUNTERS, game.stageId)
+    ? STANDALONE_STAGE_ENCOUNTERS[game.stageId] : null;
+}
+export function standaloneWavePool(game, wave, standalone) {
+  const pyramid = standalone && game.stageId === "pyramid" && !game.coop
+    && !game.isStory && !game.script?.story && !game.script?.arena;
+  return pyramid || localStageEncounters(game, standalone) ? wave.pool : game.mixPool ?? wave.pool;
+}
+// A checkpoint must not restart an elite reinforcement cooldown when the
+// player resumes partway through the same native wave window.
+export function snapshotStandaloneEncounter(game, standalone) {
+  const windows = localStageEncounters(game, standalone);
+  const cue = windows?.find(row => row.from === game.localEncounterKey);
+  if (!cue || !Number.isFinite(game.waveTime) || game.waveTime < cue.from || game.waveTime >= cue.to) return {};
+  const lastAt = game.localEncounterLastAt;
+  if (lastAt !== -Infinity && (!Number.isFinite(lastAt) || lastAt < cue.from
+      || lastAt >= cue.to || lastAt > game.waveTime)) return {};
+  return { standaloneEncounter: { from: cue.from, lastAt: lastAt === -Infinity ? null : lastAt } };
+}
+export function restoreStandaloneEncounter(game, snapshot, standalone) {
+  const windows = localStageEncounters(game, standalone);
+  const saved = snapshot?.standaloneEncounter;
+  const cue = windows?.find(row => row.from === saved?.from);
+  if (!cue || !Number.isFinite(game.waveTime) || game.waveTime < cue.from || game.waveTime >= cue.to) return false;
+  const lastAt = saved.lastAt === null ? -Infinity : saved.lastAt;
+  if (lastAt !== -Infinity && (!Number.isFinite(lastAt) || lastAt < cue.from
+      || lastAt >= cue.to || lastAt > game.waveTime)) return false;
+  game.localEncounterKey = cue.from;
+  game.localEncounterLastAt = lastAt;
+  return true;
+}
+export function spawnStandaloneStageEncounter(game, wave, multiplier, standalone) {
+  const encounters = localStageEncounters(game, standalone);
+  if (!encounters || game.closeAt >= 0 || game.bossArena || game.spawnHold
+    || game.time < game.lullUntil) return false;
+  const cue = encounters.find(row => game.waveTime >= row.from && game.waveTime < row.to);
+  if (!cue || !wave.pool.includes(cue.leader)) return false;
+  if (game.localEncounterKey !== cue.from) {
+    game.localEncounterKey = cue.from;
+    game.localEncounterLastAt = -Infinity;
+    game.events.onAnnounce(cue.name);
+  }
+  if (game.waveTime - game.localEncounterLastAt < 12) return false;
+  const enemy = game.spawnEnemy(cue.leader, multiplier, true, undefined, true);
+  if (!enemy) return false;
+  game.localEncounterLastAt = game.waveTime;
+  return true;
+}
+
 const gearIds = new Set(STANDALONE_GEAR_IDS);
 const cardIds = new Set(STANDALONE_CARD_IDS);
 const gearSlots = new Set([

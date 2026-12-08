@@ -4,7 +4,7 @@ import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { PYRAMID_MONSTERS, PYRAMID_WAVES } from "../ro-survivors-frontend-2026-12-02/standalone-pyramid.js";
+import { PYRAMID_MONSTERS, PYRAMID_WAVES, PYRAMID_ENCOUNTERS, announcePyramidEncounter, spawnPyramidEncounterLeader } from "../ro-survivors-frontend-2026-12-02/standalone-pyramid.js";
 
 const assets = new URL("../ro-survivors-frontend-2026-12-02/assets/", import.meta.url);
 const read = path => readFileSync(new URL(path, assets));
@@ -156,7 +156,108 @@ test("Pyramid waves include all imported monsters with continuous difficulty pro
   for (let i = 1; i < PYRAMID_WAVES.length; i++) {
     assert.equal(PYRAMID_WAVES[i].from, PYRAMID_WAVES[i - 1].to);
     assert.ok(PYRAMID_WAVES[i].perSecond >= PYRAMID_WAVES[i - 1].perSecond);
+    assert.ok(PYRAMID_WAVES[i].maxAlive >= PYRAMID_WAVES[i - 1].maxAlive);
   }
+});
+
+test("Pyramid native-asset ambushes change actual spawn pools during the playable run", () => {
+  // These are standalone encounter windows, not claims about original server scripts.
+  const at = seconds => PYRAMID_WAVES.find(wave => seconds >= wave.from && seconds < wave.to);
+  assert.equal(PYRAMID_WAVES.length, 14);
+  for (const [start, end, monster] of [
+    [75, 90, "matyr"], [155, 180, "isis"], [240, 280, "mimic"],
+    [390, 425, "matyr"], [480, 510, "ancient_mummy"],
+  ]) {
+    const wave = at(start);
+    assert.equal(wave.to, end);
+    assert.equal(wave.pool.filter(id => id === monster).length, 2,
+      `the ${monster} encounter must have double its normal spawn selection weight`);
+    assert.equal(at(end - 0.01), wave);
+    assert.notEqual(at(end), wave);
+  }
+  assert.equal(at(0).from, 0);
+  assert.equal(at(539).to, 540, "the final ambush ends when the Osiris arena begins");
+  assert.equal(at(720), undefined);
+  for (const wave of PYRAMID_WAVES) {
+    assert.ok(Object.isFrozen(wave) && Object.isFrozen(wave.pool));
+    assert.ok(wave.pool.length >= 3);
+  }
+});
+
+test("Pyramid ambush announcements match native enemy windows and never grant duplicate encounters", () => {
+  const messages = [], game = {
+    stageId: "pyramid", waveTime: 0, bossArena: false, closeAt: -1,
+    events: { onAnnounce: message => messages.push(message) },
+  };
+  const matyr = PYRAMID_MONSTERS.find(monster => monster.id === "matyr");
+  assert.ok(matyr.hp >= 2000 && matyr.damage >= 25 && matyr.exp >= 15,
+    "the fast Matyr must threaten a Pyramid-level player rather than keep its novice stats");
+  assert.equal(announcePyramidEncounter(game), false);
+  for (const cue of PYRAMID_ENCOUNTERS) {
+    game.waveTime = cue.from;
+    assert.equal(announcePyramidEncounter(game), true);
+    assert.equal(messages.at(-1), cue.name);
+    assert.equal(announcePyramidEncounter(game), false, "same ambush must display only once");
+    game.waveTime = cue.to;
+    assert.equal(announcePyramidEncounter(game), false);
+  }
+  assert.equal(messages.length, 5);
+  game.waveTime = PYRAMID_ENCOUNTERS[0].from;
+  game.bossArena = true;
+  assert.equal(announcePyramidEncounter(game), false);
+  game.bossArena = false;
+  game.stageId = "payon";
+  assert.equal(announcePyramidEncounter(game), false);
+  game.stageId = "pyramid";
+  game.coop = { replica: true };
+  assert.equal(announcePyramidEncounter(game), false);
+  game.coop = null;
+  game.closeAt = 1;
+  assert.equal(announcePyramidEncounter(game), false);
+});
+
+test("Pyramid native encounter leaders spawn independently of the ordinary mob cap", () => {
+  const created = [], game = {
+    stageId: "pyramid", waveTime: 0, bossArena: false, closeAt: -1,
+    spawnEnemy(id, multiplier, normal, position, elite) {
+      created.push({ id, multiplier, normal, position, elite, at: this.waveTime });
+      return { elite: true };
+    },
+  };
+  assert.equal(spawnPyramidEncounterLeader(game, 1), false, "no leader outside an encounter");
+  for (const cue of PYRAMID_ENCOUNTERS) {
+    assert.ok(PYRAMID_WAVES.some(wave => wave.from === cue.from && wave.to === cue.to
+      && wave.pool.includes(cue.leader)), "leader must use the existing wave's native monster");
+    game.waveTime = cue.from;
+    assert.equal(spawnPyramidEncounterLeader(game, 2), true, "first reinforcement");
+    game.waveTime += 9.99;
+    assert.equal(spawnPyramidEncounterLeader(game, 2), false, "ten-second cooldown");
+    game.waveTime += .01;
+    if (game.waveTime < cue.to) assert.equal(spawnPyramidEncounterLeader(game, 2), true);
+    game.waveTime = cue.to;
+    assert.equal(spawnPyramidEncounterLeader(game, 2), false, "encounter ends");
+  }
+  assert.ok(created.every(enemy => enemy.elite && enemy.normal && enemy.position === undefined
+    && enemy.multiplier === 2 && PYRAMID_ENCOUNTERS.some(cue =>
+      cue.leader === enemy.id && enemy.at >= cue.from && enemy.at < cue.to)));
+  game.waveTime = PYRAMID_ENCOUNTERS[0].from;
+  game.stageId = "payon";
+  assert.equal(spawnPyramidEncounterLeader(game, 1), false);
+  game.stageId = "pyramid";
+  game.bossArena = true;
+  assert.equal(spawnPyramidEncounterLeader(game, 1), false);
+  game.bossArena = false;
+  game.coop = { replica: true };
+  assert.equal(spawnPyramidEncounterLeader(game, 1), false);
+  game.coop = null;
+  game.closeAt = 1;
+  assert.equal(spawnPyramidEncounterLeader(game, 1), false);
+  game.closeAt = -1;
+  game.pyramidEliteEncounter = undefined;
+  game.spawnEnemy = () => null;
+  assert.equal(spawnPyramidEncounterLeader(game, 1), false, "no spawn point: retry later");
+  game.spawnEnemy = () => ({ elite: true });
+  assert.equal(spawnPyramidEncounterLeader(game, 1), true, "failed spawn does not consume cooldown");
 });
 
 test("asset cache revision changes when terrain bytes change at the same URL", () => {

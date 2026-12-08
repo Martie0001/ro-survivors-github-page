@@ -1,4 +1,11 @@
 {
+  "unavailableMapAmbient": [
+    "byalan_field", "festival", "gef_fild08", "gef_fild09_sur",
+    "geffen_field", "goblin_camp", "goblin_pit", "pay_fild08",
+    "payon_cave", "payon_field", "prontera", "prontera_field",
+    "prontera_plaza", "prt_fild08", "prt_sewer", "prt_throne",
+    "sunken", "sunken_deck"
+  ],
   "sprites": {
     "poring": "sprites/poring.json",
     "lunatic": "sprites/lunatic.json",
