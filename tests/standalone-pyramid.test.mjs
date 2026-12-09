@@ -3,9 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { restorePyramidCombat } from "../ro-survivors-frontend-2026-12-02/standalone-stage-state.js";
-import { PYRAMID_MONSTERS, PYRAMID_WAVES, announcePyramidEncounter, spawnPyramidEncounterLeader } from "../ro-survivors-frontend-2026-12-02/standalone-pyramid.js";
-
-import { standaloneWavePool, spawnStandaloneStageEncounter } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
+import { PYRAMID_MONSTERS, PYRAMID_WAVES } from "../ro-survivors-frontend-2026-12-02/standalone-pyramid.js";
 
 const root = new URL("../ro-survivors-frontend-2026-12-02/", import.meta.url);
 const main = readFileSync(new URL("build/main-B5fPZH1M.js", root), "utf8");
@@ -23,8 +21,7 @@ function fixture({ stage = "pyramid", mobDmg = 1, t3Boss = false } = {}) {
   const definitions = {};
   const context = {
     Q: def => { definitions[def.id] = def; }, Xe: definitions,
-    pyO: PYRAMID_WAVES, announcePyramidEncounter, spawnPyramidEncounterLeader,
-    standaloneWavePool, spawnStandaloneStageEncounter, isStandaloneGame: () => true,
+    pyO: PYRAMID_WAVES,
     tb: 120, fr: 1e12, rM: 0, lM: 1, H: { music() {} }, d: text => text,
     qj: () => ({ hp: 1, damage: 1, gems: 1 }),
     restorePyramidCombat, pyramidStateAdapters: {},

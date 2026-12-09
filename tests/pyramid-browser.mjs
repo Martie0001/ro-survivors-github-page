@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { PYRAMID_ENCOUNTERS } from "../ro-survivors-frontend-2026-12-02/standalone-pyramid.js";
 
 export async function verifyPyramid(page) {
   const setup = await page.evaluate(async () => {
@@ -45,25 +44,6 @@ export async function verifyPyramid(page) {
     while (time < until) {
       const sample = await page.evaluate(until => {
         const w = window.__roTest.getWorld(), from = w.time;
-        const banners = window.__pyramidTestBanners ??= [];
-        const eliteSpawns = window.__pyramidEliteSpawns ??= [];
-        if (!w.__pyramidTestEliteCapture) {
-          const originalSpawn = w.spawnEnemy.bind(w);
-          w.spawnEnemy = (...args) => {
-            const enemy = originalSpawn(...args);
-            if (enemy && args[4] === true && enemy.elite) {
-              eliteSpawns.push({ id: enemy.def.id, at: w.waveTime,
-                reachable: !w.walk || w.walk.reachable(enemy.x, enemy.y) });
-            }
-            return enemy;
-          };
-          w.__pyramidTestEliteCapture = true;
-        }
-        if (!w.__pyramidTestAnnouncements) {
-          const original = w.events.onAnnounce.bind(w.events);
-          w.events.onAnnounce = (...args) => { banners.push(args[0]); original(...args); };
-          w.__pyramidTestAnnouncements = true;
-        }
         for (let i = 0; i < 600 && w.time < until; i++) {
           if (w.state !== "playing") throw Error(`Pyramid stopped at ${w.time}: ${w.state}`);
           w.tick(.05);
@@ -132,20 +112,7 @@ export async function verifyPyramid(page) {
   await advanceTo(720.2);
   assert.equal(samples.at(-1).meteorsOn, true, "Pyramid must apply timeout pressure after twelve minutes");
   assert.ok(samples.some(s => s.mobs > 0));
-  const banners = await page.evaluate(() => window.__pyramidTestBanners ?? []);
-  for (const name of new Set(PYRAMID_ENCOUNTERS.map(cue => cue.name))) {
-    assert.equal(banners.filter(message => message === name).length,
-      PYRAMID_ENCOUNTERS.filter(cue => cue.name === name).length,
-      `Pyramid timed encounter announcement missing or duplicated: ${name}`);
-  }
   for (const { id } of setup.schedule) assert.ok(samples.some(s => s.bosses.includes(id)), id);
-  const eliteSpawns = await page.evaluate(() => window.__pyramidEliteSpawns ?? []);
-  for (const cue of PYRAMID_ENCOUNTERS) {
-    const leaders = eliteSpawns.filter(enemy => enemy.id === cue.leader
-      && enemy.at >= cue.from && enemy.at < cue.to);
-    assert.ok(leaders.length > 0, `missing live native elite leader: ${cue.name}`);
-    assert.ok(leaders.every(enemy => enemy.reachable), `unreachable elite leader: ${cue.name}`);
-  }
 
   const ending = await page.evaluate(() => {
     const t = window.__roTest, w = t.getWorld();

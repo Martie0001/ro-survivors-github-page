@@ -166,7 +166,7 @@ export function readSave(text, rules) {
 // Keep the original account, characters and run checkpoints together when a
 // quota/security failure interrupts an import. A no-op storage write is also
 // treated as a failure; callers must not announce an incomplete import.
-export function replaceStandaloneProgress(storage, previous, data) {
+function replaceProgress(storage, previous, data) {
   const next = new Map(Object.entries(data).map(([key, value]) => [key, JSON.stringify(value)]));
   const changedKeys = new Set([...previous.keys(), ...next.keys()].filter(key => previous.get(key) !== next.get(key)));
   const write = (key, value) => {
@@ -212,6 +212,8 @@ function download(link) {
   }
 }
 
+export { replaceProgress as replaceStandaloneProgress };
+
 export function installSaveTransfer({translate, dialog, describeCharacter, describeEquipment, refresh, ...rules}) {
   const actions = document.getElementById("save-transfer-actions");
   if (!actions) return;
@@ -246,7 +248,7 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
       backupUrl = file.url;
       backup = file.link;
       download(backup);
-      replaceStandaloneProgress(localStorage, previous, save.data);
+      replaceProgress(localStorage, previous, save.data);
     } catch (error) {
       console.error("Import save", error);
       const message = error?.rollbackFailed

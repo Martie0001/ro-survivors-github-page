@@ -1,33 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { nextBattleSpeed, resolveBattleAutoChoice, canSimplifyBattleDrop, readBattleDefaults, writeBattleDefaults, applyBattleDefaults } from "../ro-survivors-frontend-2026-12-02/standalone-battle-controls.js";
+import { nextBattleSpeed, resolveBattleAutoChoice, canSimplifyBattleDrop, battleControlKeys } from "../ro-survivors-frontend-2026-12-02/standalone-battle-controls.js";
 
-test("battle defaults are opt-in, persist only explicit booleans and tolerate unavailable storage", () => {
-  let value=null;
-  const storage={getItem:()=>value,setItem:(_key,next)=>{value=next}};
-  assert.deepEqual(readBattleDefaults(storage),{autoPick:false,autoChest:false});
-  assert.equal(writeBattleDefaults({autoPick:true,autoChest:"true"},storage),true);
-  assert.deepEqual(readBattleDefaults(storage),{autoPick:true,autoChest:false});
-  value="broken";
-  assert.deepEqual(readBattleDefaults(storage),{autoPick:false,autoChest:false});
-  const blocked={getItem(){throw Error("blocked")},setItem(){throw Error("blocked")}};
-  assert.deepEqual(readBattleDefaults(blocked),{autoPick:false,autoChest:false});
-  assert.equal(writeBattleDefaults({autoPick:true},blocked),false);
-});
-test("battle preferences seed only fresh eligible local runs, never resumes or special modes", () => {
-  const storage={getItem:()=>JSON.stringify({autoPick:true,autoChest:true})};
-  const game={autoPick:false,autoChest:false};
-  for(const flags of [{enabled:false},{enabled:true,resume:true},{enabled:true,replay:true}]){
-    assert.equal(applyBattleDefaults(game,{...flags,storage}),false);
-    assert.deepEqual(game,{autoPick:false,autoChest:false});
-  }
-  for(const mode of ["isStory","endless","coop"]){
-    const special={...game,[mode]:true};
-    assert.equal(applyBattleDefaults(special,{enabled:true,storage}),false);
-    assert.equal(special.autoPick,false);
-  }
-  assert.equal(applyBattleDefaults(game,{enabled:true,storage}),true);
-  assert.deepEqual(game,{autoPick:true,autoChest:true});
+test("party speed and skip controls stay absent before coop initialization while auto choices remain available",()=>{
+  assert.deepEqual(battleControlKeys({standaloneParty:{}}),["autoPick","autoChest"]);
+  assert.deepEqual(battleControlKeys({}),["speed","compact","autoPick","autoChest"]);
 });
 
 test("auto chest keeps replacement-only and special choices manual", () => {

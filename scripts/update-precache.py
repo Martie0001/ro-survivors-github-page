@@ -31,11 +31,44 @@ def main():
         raise SystemExit("Cannot locate the Service Worker shell manifest")
     original = json.loads(base64.b64decode(match[1]))
     paths = [entry[0] for entry in original]
-    for name in ("standalone-news.js", "standalone-splash.css", "release.json",
-                 "standalone-jeweler.js", "standalone-content.js", "standalone-content.css",
-                 "standalone-battle-controls.js", "standalone-tower.js", "standalone-tower-runtime.js",
-                 "standalone-pyramid-player.js", "standalone-pyramid-status.js",
-                 "standalone-pyramid.js", "standalone-stage-state.js"):
+    for name in (
+        'standalone-news.js',
+        'standalone-splash.css',
+        'release.json',
+        'standalone-jeweler.js',
+        'standalone-content.js',
+        'standalone-content.css',
+        'standalone-battle-controls.js',
+        'standalone-tower.js',
+        'standalone-tower-runtime.js',
+        'standalone-town.js',
+        'standalone-town-captain.js',
+        'standalone-town-network.js',
+        'standalone-town-protocol.js',
+        'standalone-town-camera.js',
+        'standalone-town-chat.js',
+        'standalone-town-chat-feed.js',
+        'standalone-town-chat-protocol.js',
+        'standalone-town-whisper.js',
+        'standalone-town-motion.js',
+        'standalone-town-party.js',
+        'standalone-town-party-protocol.js',
+        'standalone-town-quick-party.js',
+        'standalone-town.css',
+        'standalone-town-config.json',
+        'vendor/supabase-client.js',
+        'standalone-town-rooms.js',
+        'standalone-town-rooms-client.js',
+        'standalone-town-rooms.css',
+        'standalone-pyramid-player.js',
+        'standalone-pyramid-status.js',
+        'standalone-pyramid.js',
+        'standalone-stage-state.js',
+        'standalone-falcon.js',
+    ):
+        if name not in paths:
+            paths.append(name)
+    for name in ("standalone-party-protocol.js", "standalone-party-client.js", "standalone-party-combat.js", "standalone-party-loot-feed.js", "standalone-party-healing.js", "standalone-party-chat.js", "standalone-party-invite.js", "standalone-party-ui.js", "standalone-party-window.js", "standalone-party-config.json", "standalone-party.css"):
         if name not in paths:
             paths.append(name)
     entries = []
@@ -51,8 +84,8 @@ def main():
     source = re.sub(r"const SHELL = 'ro-shell-[^']+';", "const SHELL = 'ro-shell-" + digest.hexdigest()[:12] + "';", source, count=1)
     revision = asset_identity(ROOT / "assets")
     source = re.sub(r"const ASSETS = 'ro-assets-[^']+';", "const ASSETS = 'ro-assets-" + revision + "';", source, count=1)
-    worker.write_text(source, encoding="utf-8", newline="\n")
-    print(f"Updated shell precache: {len(entries)} files, {sum(n for _, n in entries):,} bytes")
+    worker.write_text(source)
+    print(f"Updated shell precache: {len(entries)} files, {sum(n for _, n in entries):,} bytes; assets {revision}")
 
 
 if __name__ == "__main__":
