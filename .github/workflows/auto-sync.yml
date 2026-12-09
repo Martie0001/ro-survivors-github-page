@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '23 */6 * * *'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: '合併並測試通過後更新主分支；關閉僅預演'
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -12,41 +17,159 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  sync:
+  prepare:
     if: >-
       github.event.repository.fork == true &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    outputs:
+      updated: ${{ steps.merge.outputs.updated }}
+      base: ${{ steps.merge.outputs.base }}
+      upstream: ${{ steps.merge.outputs.upstream }}
+      candidate: ${{ steps.merge.outputs.candidate }}
+    steps:
+      - name: Check out the fork without write credentials
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare upstream-first merge
+        id: merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(git rev-parse HEAD)
+          git fetch --no-tags https://github.com/Unknown-ai-game/ro-survivors-github-page.git refs/heads/main
+          upstream=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$upstream" "$base"; then
+            echo 'updated=false' >> "$GITHUB_OUTPUT"
+            echo '目前已包含上游正式版，不需合併。' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git merge-base "$base" "$upstream" >/dev/null
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Retain non-conflicting fork changes. Upstream wins conflicting hunks.
+          if ! git merge --no-ff --no-commit -X theirs "$upstream"; then
+            git rev-parse --verify MERGE_HEAD >/dev/null
+          fi
+          # Preserve the fork's own workflow and deployment configuration.
+          git restore --source="$base" --staged --worktree -- .github
+          # Resolve remaining binary, modify/delete and path conflicts from upstream.
+          while IFS= read -r -d '' path; do
+            echo "Upstream conflict resolution: $path"
+            if git cat-file -e "$upstream:$path" 2>/dev/null; then
+              git restore --source="$upstream" --staged --worktree -- "$path"
+            else
+              git rm -f --ignore-unmatch -- "$path"
+            fi
+          done < <(git diff --name-only --diff-filter=U -z)
+          if [ -n "$(git ls-files -u)" ]; then
+            echo '仍有無法安全解決的合併衝突，保留正式版。' >&2
+            exit 1
+          fi
+          git diff --cached --exit-code "$base" -- .github
+          # Recalculate the offline cache for the merged, not upstream-only, tree.
+          python3 scripts/update-precache.py
+          git add -- ro-survivors-frontend-2026-12-02/sw.js
+          git diff --exit-code
+          git commit --no-gpg-sign -m "Merge upstream release $(git rev-parse --short "$upstream") (upstream-first)"
+          candidate=$(git rev-parse HEAD)
+          git diff --exit-code "$base" "$candidate" -- .github
+          printf 'updated=true\nbase=%s\nupstream=%s\ncandidate=%s\n' "$base" "$upstream" "$candidate" >> "$GITHUB_OUTPUT"
+          printf '### 上游優先整合候選\n- 原主分支：%s\n- 上游正式版：%s\n- 候選：%s\n' "$base" "$upstream" "$candidate" >> "$GITHUB_STEP_SUMMARY"
+          git bundle create "$RUNNER_TEMP/ro-upstream-merge.bundle" HEAD "^$base"
+      - name: Preserve the exact candidate before executing game tests
+        if: steps.merge.outputs.updated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ro-upstream-merge
+          path: ${{ runner.temp }}/ro-upstream-merge.bundle
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true
+      - name: Set up Node
+        if: steps.merge.outputs.updated == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Validate merged game and existing standalone features
+        if: steps.merge.outputs.updated == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run check:light
+          tests=()
+          for path in tests/*.test.mjs; do
+            # This upstream test asserts the upstream workflow layout, which this fork intentionally retains differently.
+            [ "$path" = 'tests/workflow-files.test.mjs' ] || tests+=("$path")
+          done
+          node --test "${tests[@]}"
+          npx playwright install --with-deps chromium
+          npm run test:browser
+          npm run test:tower
+          git diff --exit-code
+          echo '合併候選的靜態、單元與遊戲瀏覽器測試通過。' >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: prepare
+    if: >-
+      needs.prepare.outputs.updated == 'true' &&
+      (github.event_name == 'schedule' || inputs.publish == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
       actions: write
     env:
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      BASE: ${{ needs.prepare.outputs.base }}
+      UPSTREAM: ${{ needs.prepare.outputs.upstream }}
+      CANDIDATE: ${{ needs.prepare.outputs.candidate }}
     steps:
-      - name: Check out the fork
+      - name: Check out the original fork revision
         uses: actions/checkout@v6
         with:
-          ref: ${{ env.DEFAULT_BRANCH }}
+          ref: ${{ needs.prepare.outputs.base }}
           fetch-depth: 0
-      - name: Fast-forward from upstream main
-        id: sync
+      - name: Retrieve tested candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: ro-upstream-merge
+          path: ${{ runner.temp }}
+      - name: Verify and publish without force-pushing
         shell: bash
         run: |
-          git fetch --no-tags https://github.com/Unknown-ai-game/ro-survivors-github-page.git main
-          if [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ]; then
-            echo '已是最新版本，不需同步或重新部署。'
-            exit 0
-          fi
-          if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
-            echo 'fork 有自己的提交或歷史已分岔，請手動 Sync fork 並檢查修改。' >&2
+          set -euo pipefail
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$UPSTREAM" =~ ^[0-9a-f]{40}$ && "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          git bundle verify "$RUNNER_TEMP/ro-upstream-merge.bundle"
+          git fetch --no-tags "$RUNNER_TEMP/ro-upstream-merge.bundle" HEAD
+          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
+          test "$(git rev-list --parents -n 1 "$CANDIDATE")" = "$CANDIDATE $BASE $UPSTREAM"
+          git diff --exit-code "$BASE" "$CANDIDATE" -- .github
+          git fetch --no-tags origin "refs/heads/$DEFAULT_BRANCH"
+          if [ "$(git rev-parse FETCH_HEAD)" != "$BASE" ]; then
+            echo '主分支在驗證期間已更新；本次不覆蓋，待下次重新合併。' >&2
             exit 1
           fi
-          git merge --ff-only FETCH_HEAD
-          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
-          echo 'updated=true' >> "$GITHUB_OUTPUT"
+          git push origin "$CANDIDATE:refs/heads/$DEFAULT_BRANCH"
+          printf '已更新主分支至 %s；等待 Pages 部署。\n' "$CANDIDATE" >> "$GITHUB_STEP_SUMMARY"
       - name: Run the existing Pages deployment
-        if: steps.sync.outputs.updated == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH"
+        shell: bash
+        run: |
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH"; then
+              echo '已觸發既有 Pages 部署流程。' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
+          echo '主分支已更新，但 Pages 觸發失敗；請重跑 Pages 部署。' >&2
+          exit 1

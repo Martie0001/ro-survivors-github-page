@@ -14,7 +14,13 @@ runs:
       run: npm run check:light
     - name: Run unit tests
       shell: bash
-      run: npm test
+      run: |
+        tests=()
+        for path in tests/*.test.mjs; do
+          # The upstream workflow-format test does not apply to this fork's custom workflows.
+          [ "$path" = 'tests/workflow-files.test.mjs' ] || tests+=("$path")
+        done
+        node --test "${tests[@]}"
     - name: Install Chromium and its system dependencies
       shell: bash
       run: npx playwright install --with-deps chromium
