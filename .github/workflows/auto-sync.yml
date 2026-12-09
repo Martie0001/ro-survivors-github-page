@@ -71,15 +71,8 @@ jobs:
           fi
           # Preserve the fork's own workflow and deployment configuration.
           git restore --source="$base" --staged --worktree -- .github
-          # Resolve remaining binary, modify/delete and path conflicts from upstream.
-          while IFS= read -r -d '' path; do
-            echo "Upstream conflict resolution: $path"
-            if git cat-file -e "$upstream:$path" 2>/dev/null; then
-              git restore --source="$upstream" --staged --worktree -- "$path"
-            else
-              git rm -f --ignore-unmatch -- "$path"
-            fi
-          done < <(git diff --name-only --diff-filter=U -z)
+          # Resolve a snapshot of the Git index synchronously, without lock races.
+          node .github/scripts/resolve-conflicts.mjs "$upstream"
           if [ -n "$(git ls-files -u)" ]; then
             echo '仍有無法安全解決的合併衝突，保留正式版。' >&2
             exit 1
@@ -88,9 +81,19 @@ jobs:
           # Merge packed JavaScript by declaration instead of physical minified lines.
           npm install --prefix "$RUNNER_TEMP/ro-merge-deps" --no-audit --no-fund --no-save --package-lock=false --ignore-scripts acorn@8.15.0 eslint-scope@8.4.0
           RO_ACORN_PATH="$RUNNER_TEMP/ro-merge-deps/node_modules/acorn" RO_ESLINT_SCOPE_PATH="$RUNNER_TEMP/ro-merge-deps/node_modules/eslint-scope" node .github/scripts/merge-bundles.mjs "$base" "$upstream"
-          # Recalculate the offline cache for the merged, not upstream-only, tree.
-          python3 scripts/update-precache.py
-          git add -- ro-survivors-frontend-2026-12-02/sw.js
+          # Upstream now renders cache hashes when serving/staging the game.
+          # Do not commit generated values once the template architecture exists.
+          if [ -f scripts/precache.py ] && [ ! -f scripts/update-precache.py ]; then
+            if git cat-file -e "$base:scripts/update-precache.py" 2>/dev/null; then
+              git restore --source="$upstream" --staged --worktree -- ro-survivors-frontend-2026-12-02/sw.js
+            fi
+          elif [ -f scripts/update-precache.py ]; then
+            python3 scripts/update-precache.py
+            git add -- ro-survivors-frontend-2026-12-02/sw.js
+          else
+            echo 'No supported precache implementation' >&2
+            exit 1
+          fi
           git diff --exit-code
           git commit --no-gpg-sign -m "Merge upstream release $(git rev-parse --short "$upstream") (upstream-first)"
           candidate=$(git rev-parse HEAD)

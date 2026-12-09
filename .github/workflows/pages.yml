@@ -91,10 +91,29 @@ jobs:
         uses: actions/checkout@v6
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
+      - name: Set up Node.js for staging
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Set up Python for staging
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
       - name: Stage the game
+        shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/pages"
-          rsync -a --exclude='/backup-info/' ro-survivors-frontend-2026-12-02/ "$RUNNER_TEMP/pages/"
+          set -euo pipefail
+          if [ -f scripts/precache.py ] && [ ! -f scripts/update-precache.py ]; then
+            node scripts/stage-pages.mjs "$RUNNER_TEMP/pages"
+            # Fail closed if any generated cache token is still a placeholder.
+            if grep -Eq 'ro-shell-__SHELL__|ro-assets-__ASSETS__|__PRECACHE__' "$RUNNER_TEMP/pages/sw.js"; then
+              echo 'Unrendered service-worker template' >&2
+              exit 1
+            fi
+          else
+            mkdir -p "$RUNNER_TEMP/pages"
+            rsync -a --exclude='/backup-info/' ro-survivors-frontend-2026-12-02/ "$RUNNER_TEMP/pages/"
+          fi
       - name: Upload the site
         uses: actions/upload-pages-artifact@v4
         with:
