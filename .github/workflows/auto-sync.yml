@@ -37,6 +37,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
       - name: Prepare upstream-first merge
         id: merge
         shell: bash
@@ -73,6 +77,9 @@ jobs:
             exit 1
           fi
           git diff --cached --exit-code "$base" -- .github
+          # Merge packed JavaScript by declaration instead of physical minified lines.
+          npm install --prefix "$RUNNER_TEMP/ro-merge-deps" --no-audit --no-fund --no-save --package-lock=false --ignore-scripts acorn@8.15.0
+          RO_ACORN_PATH="$RUNNER_TEMP/ro-merge-deps/node_modules/acorn" node .github/scripts/merge-bundles.mjs "$base" "$upstream"
           # Recalculate the offline cache for the merged, not upstream-only, tree.
           python3 scripts/update-precache.py
           git add -- ro-survivors-frontend-2026-12-02/sw.js
@@ -92,11 +99,6 @@ jobs:
           if-no-files-found: error
           retention-days: 2
           overwrite: true
-      - name: Set up Node
-        if: steps.merge.outputs.updated == 'true'
-        uses: actions/setup-node@v6
-        with:
-          node-version: '24'
       - name: Validate merged game and existing standalone features
         if: steps.merge.outputs.updated == 'true'
         shell: bash
