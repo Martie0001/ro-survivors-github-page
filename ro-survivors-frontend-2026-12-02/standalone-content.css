@@ -97,110 +97,6 @@
   min-height: 36px;
   margin: 0;
 }
-/* Character records read from existing local saves. */
-.stage-local-compare { display: grid; gap: 5px; margin: 6px 0; }
-.stage-compare-row {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--ro-border);
-  border-radius: 6px;
-  overflow-wrap: anywhere;
-}
-.stage-compare-row.active { border-color: var(--ro-blue-3); }
-.stage-compare-row span { font-size: .9em; }
-/* Local festival quick-open rewards. */
-#festival .gc-ball-btns { flex-wrap: wrap; }
-#festival .festival-batch-result {
-  display: grid;
-  gap: 5px;
-  max-height: 260px;
-  overflow: auto;
-  text-align: left;
-}
-#festival .festival-batch-row {
-  display: grid;
-  grid-template-columns: 30px minmax(0,1fr) auto;
-  gap: 8px;
-  align-items: center;
-}
-#festival .festival-batch-row img {
-  width: 28px;
-  height: 28px;
-  object-fit: contain;
-}
-#festival .festival-batch-row span { overflow-wrap: anywhere; }
-#festival .festival-craft-quantity {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-#festival .festival-craft-quantity input {
-  box-sizing: border-box;
-  width: 72px;
-  min-height: 36px;
-  font: inherit;
-  font-size: max(16px, 1em);
-}
-/* Local merchant card quantities. */
-.standalone-card-sale {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-}
-.standalone-card-sale label {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-.standalone-card-sale input {
-  box-sizing: border-box;
-  width: 92px;
-  min-height: 36px;
-  font: inherit;
-  font-size: max(16px, 1em);
-}
-.standalone-card-sale button { min-height: 36px; }
-/* Local jeweler batch controls and exact break quantities. */
-#jw-content [data-jewel-batch] {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-#jw-content [data-jewel-batch] button {
-  min-height: 36px;
-}
-#jw-content .jw-break-selection {
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-  margin: 8px 0;
-}
-#jw-content .jw-break-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(54px, 78px) auto;
-  align-items: center;
-  gap: 6px;
-}
-#jw-content .jw-break-row span {
-  overflow-wrap: anywhere;
-}
-#jw-content .jw-break-row input {
-  box-sizing: border-box;
-  min-width: 0;
-  width: 100%;
-  min-height: 36px;
-  font: inherit;
-  font-size: max(16px, 1em);
-  text-align: center;
-}
 /* A narrow tool strip beside the minimap, using the native HUD chrome. */
 #battle-controls {
   --battle-target: 36px;
@@ -297,3 +193,14 @@
     right: auto;
   }
 }
+
+/* 特殊副本 NPC: same two-column picker as the expedition captain. */
+.special-dungeons-window .sd-rules { margin: 0; padding-left: 18px; font-size: var(--fs-md); line-height: 1.5; }
+.special-dungeons-window .sd-rules li { margin: 2px 0; }
+.special-dungeons-window .sd-prize { display: flex; align-items: center; gap: 10px; font-size: var(--fs-md); }
+.special-dungeons-window .sd-prize .stg-loot.card { flex: none; width: 44px; height: 62px; padding: 0; overflow: hidden; }
+.special-dungeons-window .sd-prize .stg-loot.card img { width: 100%; height: 100%; object-fit: cover; image-rendering: auto; }
+.special-dungeons-window .sd-claimed { display: block; margin-top: 2px; color: var(--ro-blue-2); font-weight: 700; }
+.special-dungeons-window .diff-bank { justify-content: flex-start; margin-top: 0; }
+.special-dungeons-window .diff-note { display: block; margin-top: 6px; }
+body.pad-nav #sd-close { display: none; }

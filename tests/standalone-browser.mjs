@@ -7,8 +7,20 @@ import { chromium } from "playwright";
 import { STANDALONE_GEAR_IDS, STANDALONE_CARD_IDS, ARENA_PRIZE_CARD, STANDALONE_STAGE_ENCOUNTERS } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
 import { verifyTalentGates } from "./talent-gates-browser.mjs";
 import { verifyPyramid } from "./pyramid-browser.mjs";
-import { PYRAMID_ENCOUNTERS, PYRAMID_WAVES } from "../ro-survivors-frontend-2026-12-02/standalone-pyramid.js";
+import { PYRAMID_WAVES } from "../ro-survivors-frontend-2026-12-02/standalone-pyramid.js";
 
+import { verifyFalcon } from "./falcon-browser.mjs";
+import { verifyMount } from "./mount-browser.mjs";
+import { verifyPyramidGameplay } from "./pyramid-gameplay-browser.mjs";
+import { verifyPyramidEdges } from "./pyramid-edge-browser.mjs";
+import { verifyPyramidModifiers } from "./pyramid-modifier-browser.mjs";
+import { verifyPyramidAssets } from "./pyramid-assets-browser.mjs";
+import { verifyPyramidNativeCombat } from "./pyramid-native-combat-browser.mjs";
+import { verifyPyramidSkillSafety } from "./pyramid-skill-safety-browser.mjs";
+import { verifyPyramidBoundaryResources } from "./pyramid-boundary-resources-browser.mjs";
+import { verifyPyramidStatusPull } from "./pyramid-status-pull-browser.mjs";
+import { verifyPyramidPlayerContinuity } from "./pyramid-player-continuity-browser.mjs";
+import { verifyPyramidPacking } from "./pyramid-packing-browser.mjs";
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const results = new URL("../test-results/", import.meta.url);
 await mkdir(results, { recursive: true });
@@ -28,7 +40,7 @@ const url = await new Promise((resolve, reject) => {
 // Instrument only the response in an isolated browser context. These helpers
 // are never written into the shipped game or the user's browser profile.
 const hook = `
-window.__roTest={
+window.__roTest={camera:ut,movementScale:pm,skillDeityMinimum:Hu.level,
  OI,II,BI,Aw,vg,yg,K5,st,io,Yo,Pt,js,za,Wt,Ae,Zt,It,we,Gr,na,f_,PB,qB,QU,A3,Xe,
  Rw,ao,ob,Rk,ub,Lh,ig,kn,X5,Ta,Cn,Qs,ox,I1,e3,sC,MI,Bc,ww,D5,b9,g9,$h,ug,Rc,Lv,
  Ao,Lo,W5,Ym,hl,We,R3,Tw,zu,qE,bb,Wi,
@@ -40,7 +52,7 @@ window.__roTest={
  saveLocalJewelSocket,jewelRecipeTable,nativeJewelRecipes:()=>Gr,Vu,pg,Eh,tx,app:Es,scene:()=>re,getWorld:()=>W,close:cl,start:Zi,An,normalizeDifficulty:Sn,
  expectedJobProgress:(c,gain)=>Qu(c.jobLevel,c.jobExp,gain,xh,Wi(c.job)),
  settle:Pc,saveRun:kI,savedRun:Ah,discardRun:V1,pauseBattle:_c,hideGameover:()=>ve('gameover'),arenaPrize:eB,openMailbox:C9,openPresets:k9,presetSnapshot:v9,
- hideSplash:()=>Gt.hide(),showOptions:Df,openWiki:i3,showStages:EG,showDifficulty:Hg,stageTimeline:standaloneStageTimeline,stageEntries:()=>We.map((s,i)=>({id:s.id,i,map:!!s.map,season:!!s.season})),saveStandaloneStash,
+ hideSplash:()=>Gt.hide(),showOptions:Df,openWiki:i3,showStages:EG,showDifficulty:Hg,stageEntries:()=>We.map((s,i)=>({id:s.id,i,map:!!s.map,season:!!s.season})),saveStandaloneStash,
  make(job,id='browser-test',gender='m'){
   const c={...OI(job),id,name:'測試角色',slot:0,job,look:{gender,hair:1,hairColor:0,cloth:0},
    record:II(),createdAt:Date.now(),level:60,jobLevel:50};
@@ -49,7 +61,7 @@ window.__roTest={
  },
  classes:()=>za.map(j=>({id:j.id,base:j.base,skills:[...new Set(Object.values(It).filter(t=>t.job===j.id&&t.learn).map(t=>t.learn))]})),
  extended:()=>Wt.filter(j=>j.tier==='extended').map(j=>({id:j.id,skills:Object.values(we).filter(s=>s.job===j.id&&s.create).map(s=>s.id)})),
- stage:id=>pt[id],classDef:_e,
+ stage:id=>pt[id],classDef:_e,eb,gearDrops:qi,translate:d,getSpecialHitUntil:enemy=>B2.get(enemy)??0,
  setMode(fn){const previous=isStandaloneGame;isStandaloneGame=fn;return previous;}
 };`;
 
@@ -74,6 +86,9 @@ try {
   assert.equal(main.split(gearRoll).length-1,1);
   let instrumented=main.replace(petRoll,"(window.__roPetDropRoll??ge())<un(!!e.def.boss)*c")
     .replace(gearRoll,"(window.__roGearDropRoll??ge())<ry(gear.id,gear.rate,f)*i");
+  const pullRoll="const i=ge()*Math.PI*2,r=ge()*s*.18;";
+  assert.equal(main.split(pullRoll).length-1,1);
+  instrumented=instrumented.replace(pullRoll,"const i=(window.__roPullRoll??ge())*Math.PI*2,r=(window.__roPullRoll??ge())*s*.18;");
   const festivalStart=instrumented.indexOf("function openLocalFestivalBalls("),festivalEnd=instrumented.indexOf("function craftLocalFestivalIncense(",festivalStart);
   assert.ok(festivalStart>=0&&festivalEnd>festivalStart);
   instrumented=instrumented.slice(0,festivalStart)+instrumented.slice(festivalStart,festivalEnd).replaceAll("Math.random()","(window.__roFestivalRolls?.shift()??Math.random())")+instrumented.slice(festivalEnd);
@@ -318,6 +333,7 @@ try {
     console.log("Passed: standalone stage wave pools and "+report.stageEncounters.reduce((n,row)=>n+row.windows,0)+" native elite encounter windows.",JSON.stringify(report.stageEncounters));
     await context.close();
   } else if (process.argv.includes("--stage-timeline-only")) {
+    throw Error("Legacy stage timeline scenario requires adapting to the upstream stage-selection UI; not validated by this release.");
     const entries=await page.evaluate(()=>{
       const t=window.__roTest,c=t.make("knight","timeline-test");
       t.showStages(c,()=>{},{});
@@ -329,7 +345,7 @@ try {
     let count=0;
     for(const entry of entries){
       await page.locator(`#stg-list [data-i="${entry.i}"]`).click();
-      const cues=entry.id==="pyramid"?PYRAMID_ENCOUNTERS:STANDALONE_STAGE_ENCOUNTERS[entry.id];
+      const cues=STANDALONE_STAGE_ENCOUNTERS[entry.id];
       const timeline=page.locator(`[data-stage-timeline="${entry.id}"]`);
       if(!cues){assert.equal(await timeline.count(),0);continue;}
       await timeline.locator("summary").click();
@@ -1812,6 +1828,10 @@ try {
     console.log("Standalone presets passed: three slots, rename, reload, stat switching, no preset API requests.");
     await context.close();
   } else {
+  if (process.env.RO_PACKING_BASELINE) {
+    report.pyramidPacking = await verifyPyramidPacking(page, url, process.env.RO_PACKING_BASELINE);
+    console.log("Pyramid packing:", JSON.stringify(report.pyramidPacking));
+  }
   report.migration = await page.evaluate(() => {
     const t = window.__roTest, outcomes = [];
     for (const job of t.classes()) {
@@ -1836,6 +1856,8 @@ try {
   });
   assert.equal(report.migration.length, 14);
   report.talentGates = await verifyTalentGates(page, context, url);
+  report.falcon = await verifyFalcon(page);
+  report.mount = await verifyMount(page);
 
   report.combatRules = await page.evaluate(async () => {
     const t = window.__roTest, c = t.make('swordsman');
@@ -2070,7 +2092,7 @@ try {
   report.bosses=await page.evaluate(async()=>{
     const t=window.__roTest;
     const outcomes=[];
-    for(const id of ['gef_dragon_fly','goblin_steamrider']){
+    for(const id of ['gef_dragon_fly','goblin_steamrider','osiris']){
       for(const position of ['center','edge']){
         const c=t.make('knight');await t.start(c,undefined,{...t.An,bank:1},'mvp_arena');
         const w=t.getWorld();await w.world3d.whenReady();w.god=true;w.nextBoss=w.script.bosses.length;
@@ -2102,31 +2124,42 @@ try {
     return outcomes;
   });
 
-  report.arenaPrize = await page.evaluate(async () => {
-    const t = window.__roTest, c = t.make('knight');
-    await t.start(c, undefined, {...t.An, bank:1}, 'mvp_arena');
-    const w = t.getWorld(); await w.world3d.whenReady();
-    w.time = 60;
-    const kills = Object.fromEntries(w.script.bosses.map(b => [b.id, 1]));
-    const incomplete = {...kills}; delete incomplete[w.script.bosses[0].id];
-    if (await t.arenaPrize(incomplete) !== null) throw Error('Incomplete arena paid a prize');
-    if (await t.arenaPrize(kills) !== 'sent') throw Error('Arena prize was not mailed');
-    if (await t.arenaPrize(kills) !== 'had') throw Error('Duplicate arena reward');
-    const count = w.script.bosses.length; t.close();
-    return {bosses:count, incompleteRejected:true, duplicateRejected:true, pendingBeforeReload:true};
+  report.pyramidPlayerContinuity=await verifyPyramidPlayerContinuity(page);
+  report.pyramidStatusPull=await verifyPyramidStatusPull(page);
+  report.pyramidBoundaryResources=await verifyPyramidBoundaryResources(page);
+  report.pyramidSkillSafety=await verifyPyramidSkillSafety(page);
+  report.pyramidNativeCombat=await verifyPyramidNativeCombat(page);
+  report.pyramidAssets=await verifyPyramidAssets(page);
+  report.pyramidModifiers=await verifyPyramidModifiers(page);
+  report.pyramidEdges=await verifyPyramidEdges(page);
+  await page.screenshot({path:fileURLToPath(new URL('pyramid-hard-mode.png',results))});
+  report.pyramidGameplay=await verifyPyramidGameplay(page);
+  report.pyramid=await verifyPyramid(page);
+  await page.waitForTimeout(1500);
+  await page.screenshot({path:fileURLToPath(new URL('pyramid.png',results))});
+  await page.evaluate(()=>{window.__roTest.close();window.__roTest.hideGameover();});
+  console.log('Pyramid:',JSON.stringify(report.pyramid.ending));
+
+  await page.reload({waitUntil:'domcontentloaded'});await ready();
+  report.arenaPrize = await page.evaluate(() => {
+    const t = window.__roTest;
+    const before = t.Pt(), count = before.cards[94147] ?? 0;
+    const previouslyAwarded = before.unlocks.includes('ms008-prize') || before.standaloneArenaMail?.claimed;
+    const settlement = { arena: {stageId:'mvp_arena', won:true}, consumeRun:false };
+    const first = t.io(t.st('browser-test'), [], [], settlement);
+    const second = t.io(t.st('browser-test'), [], [], settlement);
+    const after = t.Pt(), expected = count + (previouslyAwarded ? 0 : 1);
+    if (first !== (previouslyAwarded ? 'had' : 'sent') || second !== 'had' ||
+        (after.cards[94147] ?? 0) !== expected || !after.unlocks.includes('ms008-prize')) {
+      throw Error('Upstream direct prize was not committed exactly once');
+    }
+    return {first,second,expected,direct:true};
   });
   await page.reload({waitUntil:'domcontentloaded'});await ready();
-  await page.evaluate(() => window.__roTest.openMailbox(() => {}));
-  await page.locator('#mb-claim').waitFor({state:'visible'});
-  await page.locator('#mb-claim').click();
-  await page.waitForFunction(() => window.__roTest.Pt().cards[94147] === 1);
-  report.arenaPrize.claimedThroughMailbox = true;
-  await page.locator('#mb-close').click();
-  await page.reload({waitUntil:'domcontentloaded'});await ready();
-  report.arenaPrize.persisted = await page.evaluate(() => {
+  report.arenaPrize.persisted = await page.evaluate(expected => {
     const a = window.__roTest.Pt();
-    return a.cards[94147] === 1 && a.standaloneArenaMail?.claimed === true;
-  });
+    return (a.cards[94147] ?? 0) === expected && a.unlocks.includes('ms008-prize');
+  },report.arenaPrize.expected);
   assert.equal(report.arenaPrize.persisted, true);
   report.persisted=await page.evaluate(()=>{const t=window.__roTest,c=t.st('browser-test');return {job:c.job,cloth:c.look.cloth,pet:t.Bc().pets.dark_snake_lord,dyes:t.sC(),cards:Object.keys(t.Pt().cards)}});
   assert.equal(report.persisted.cloth,0); // Combat fixtures never auto-apply a claimed dye.

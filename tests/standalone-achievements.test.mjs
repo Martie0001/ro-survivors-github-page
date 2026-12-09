@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import {recordStandaloneStageRun} from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
+import { recordStandaloneStageRun } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
 
 const main = readFileSync(new URL("../ro-survivors-frontend-2026-12-02/build/main-B5fPZH1M.js", import.meta.url), "utf8");
 function extract(start, end) {
@@ -23,7 +23,8 @@ function fixture({ saved = null, mvps = [], record = {} } = {}) {
     js: () => [structuredClone(hero)], aC: () => structuredClone(achievements),
     ad: state => { achievements = structuredClone(state); },
     oC: state => notifications.push(structuredClone(state)), syncStandaloneShadowDye() {},
-    isStandaloneGame: () => true, _e: () => ({ rank: 2 }), recordStandaloneStageRun,
+    recordStandaloneStageRun,
+    isStandaloneGame: () => true, _e: () => ({ rank: 2 }),
     pt: { pyramid: { bosses: [{ id: "ghostring" }, { id: "deviling" }, { id: "osiris" }] } },
     Qu: (level, exp, gain) => [level, exp + gain], Wi: () => 50,
     kh: 99, Zr() {}, xh() {}, YI() {}, hB() {}, z_() {}, $o: n => n, hk: n => n,
@@ -35,7 +36,17 @@ function fixture({ saved = null, mvps = [], record = {} } = {}) {
     mvps: ["osiris"], killsBy: { ghostring: 1, deviling: 1, osiris: 1 },
     baseExp: 100, jobExp: 50, loot: [], cards: [], eggs: [] };
   return { settle: (patch = {}) => context.Rw(structuredClone(hero), { ...summary, ...patch }),
-    state: () => achievements, notifications, hero: () => hero };
+    state: () => achievements, notifications, hero: () => hero,
+    prepareTransaction: () => {
+      const prior = context.buildAchievementState([hero], achievements);
+      const updated = structuredClone(hero);
+      updated.mvpsDefeated = ["osiris"];
+      updated.stagesCleared = ["pyramid"];
+      const next = context.buildAchievementState([updated], prior);
+      const priorKills = structuredClone(prior.kills);
+      context.applyAchievementRun(updated, summary, next, prior);
+      return { priorKills, next: structuredClone(next) };
+    } };
 }
 
 test("a first pyramid clear credits one MVP kill, run and win while immediately unlocking the clear achievement", () => {
@@ -72,4 +83,13 @@ test("a failed run credits its kills once without adding a win or an undefeated 
   assert.deepEqual(f.state().kills, { ghostring: 1 });
   assert.deepEqual([f.state().totalKills, f.state().runs, f.state().wins], [1, 1, 0]);
   assert.equal(f.state().stages.includes("pyramid"), false);
+});
+
+test("the atomic settlement snapshot is not mutated by new MVP discovery", () => {
+  const f = fixture();
+  const {priorKills,next} = f.prepareTransaction();
+  assert.deepEqual(priorKills,{});
+  assert.deepEqual(next.kills,{ghostring:1,deviling:1,osiris:1});
+  assert.ok(next.stages.includes("pyramid"));
+  assert.equal(next.wins,1);
 });
