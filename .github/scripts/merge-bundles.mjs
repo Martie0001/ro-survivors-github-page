@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'no
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
+import {reconcileSettlement,reconcileSettlementTests,addArenaCompatibilityTests} from './reconcile-settlement.mjs';
 
 const require = createRequire(import.meta.url);
 const acorn = require(resolve(process.env.RO_ACORN_PATH));
@@ -55,12 +56,20 @@ assert.match(ours,/^[0-9a-f]{40}$/);
 assert.match(upstream,/^[0-9a-f]{40}$/);
 const ancestor = git('merge-base',ours,upstream).trim();
 const build = 'ro-survivors-frontend-2026-12-02/build/';
+// Only this identified divergent release needs the manual semantic adaptation.
+const initialSettlementConflict = upstream === '165ce506bfbcbff425aab84bbefe3a6eae5c287a'
+  && ancestor === 'acf57dd9f2d58f5e96b43e053ba562494833c6a8';
+
 const modified = revision => git('diff','--no-renames','--name-only','-z','--diff-filter=M',ancestor,revision,'--',build)
   .split('\0').filter(path=>path.startsWith(build)&&path.endsWith('.js'));
 const upstreamPaths = new Set(modified(upstream));
 for (const path of modified(ours).filter(path=>upstreamPaths.has(path))) {
   const versions = [ancestor,ours,upstream].map(rev=>git('show',rev+':'+path));
-  const merged = mergeLogical(...versions);
+  let merged = mergeLogical(...versions);
+  if(initialSettlementConflict && path === build+'main-B5fPZH1M.js') {
+    merged = reconcileSettlement(merged, versions[1], versions[2], parse);
+    console.log('Integrated original direct prize and party return with atomic local settlement.');
+  }
   writeFileSync(path,merged);
   git('add','--',path);
   console.log('Declaration-level upstream-first merge: '+path);
@@ -89,4 +98,17 @@ if (existsSync(transferPath) && existsSync(arenaPath)) {
     git('add','--',transferPath);
     console.log('Preserved transactional save helper with upstream-compatible name.');
   }
+}
+
+if(initialSettlementConflict) {
+  const browser = 'tests/standalone-browser.mjs';
+  const browserSource = reconcileSettlementTests(git('show',ours+':'+browser),git('show',upstream+':'+browser));
+  parse(browserSource);
+  writeFileSync(browser,browserSource);
+  git('add','--',browser);
+  const arenaSource = addArenaCompatibilityTests(git('show',upstream+':'+arenaPath));
+  parse(arenaSource);
+  writeFileSync(arenaPath,arenaSource);
+  git('add','--',arenaPath);
+  console.log('Reconciled browser harness and added legacy prize migration regression coverage.');
 }
