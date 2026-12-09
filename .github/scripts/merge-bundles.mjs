@@ -8,7 +8,8 @@ import {reconcileSettlement,reconcileSettlementTests,addArenaCompatibilityTests}
 
 const require = createRequire(import.meta.url);
 const acorn = require(resolve(process.env.RO_ACORN_PATH));
-const parse = source => acorn.parse(source, {ecmaVersion:'latest',sourceType:'module',allowHashBang:true});
+const scope = require(resolve(process.env.RO_ESLINT_SCOPE_PATH));
+const parse = source => acorn.parse(source, {ecmaVersion:'latest',sourceType:'module',allowHashBang:true,ranges:true});
 const git = (...args) => execFileSync('git',args,{encoding:'utf8',maxBuffer:100*1024*1024});
 
 function records(source) {
@@ -123,5 +124,17 @@ if(initialSettlementConflict) {
   parse(achievementSource);
   writeFileSync(achievement,achievementSource);
   git('add','--',achievement);
+  execFileSync(process.execPath,['.github/scripts/reconcile-runtime-deps.mjs',ours,upstream],{stdio:'inherit'});
   console.log('Reconciled browser harness, original achievement fixtures, and legacy prize regression coverage.');
+}
+
+// A line or declaration merge can silently remove a needed import or helper.
+// Detect these concrete runtime regressions before launching expensive tests.
+const unresolved = source => new Set(scope.analyze(parse(source),{
+  ecmaVersion:2022,sourceType:'module',optimistic:true,ignoreEval:true
+}).globalScope.through.map(r=>r.identifier.name));
+for (const path of modified(ours).filter(path=>upstreamPaths.has(path))) {
+  const known = new Set([...unresolved(git('show',ours+':'+path)),...unresolved(git('show',upstream+':'+path))]);
+  const dangling = [...unresolved(readFileSync(path,'utf8'))].filter(name=>!known.has(name)).sort();
+  assert.deepEqual(dangling,[], 'Unresolved merged runtime dependencies: '+path);
 }

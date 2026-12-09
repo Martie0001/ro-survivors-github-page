@@ -49,6 +49,14 @@ jobs:
           base=$(git rev-parse HEAD)
           git fetch --no-tags https://github.com/Unknown-ai-game/ro-survivors-github-page.git refs/heads/main
           upstream=$(git rev-parse FETCH_HEAD)
+          # Finish the tested initial reconciliation before catching up again.
+          checkpoint=165ce506bfbcbff425aab84bbefe3a6eae5c287a
+          if git merge-base --is-ancestor "$checkpoint" "$upstream" &&
+             ! git merge-base --is-ancestor "$checkpoint" "$base" &&
+             [ "$(git merge-base "$base" "$upstream")" = acf57dd9f2d58f5e96b43e053ba562494833c6a8 ]; then
+            printf 'First catch-up checkpoint: %s (upstream latest: %s)\n' "$checkpoint" "$upstream" >> "$GITHUB_STEP_SUMMARY"
+            upstream="$checkpoint"
+          fi
           if git merge-base --is-ancestor "$upstream" "$base"; then
             echo 'updated=false' >> "$GITHUB_OUTPUT"
             echo '目前已包含上游正式版，不需合併。' >> "$GITHUB_STEP_SUMMARY"
@@ -78,8 +86,8 @@ jobs:
           fi
           git diff --cached --exit-code "$base" -- .github
           # Merge packed JavaScript by declaration instead of physical minified lines.
-          npm install --prefix "$RUNNER_TEMP/ro-merge-deps" --no-audit --no-fund --no-save --package-lock=false --ignore-scripts acorn@8.15.0
-          RO_ACORN_PATH="$RUNNER_TEMP/ro-merge-deps/node_modules/acorn" node .github/scripts/merge-bundles.mjs "$base" "$upstream"
+          npm install --prefix "$RUNNER_TEMP/ro-merge-deps" --no-audit --no-fund --no-save --package-lock=false --ignore-scripts acorn@8.15.0 eslint-scope@8.4.0
+          RO_ACORN_PATH="$RUNNER_TEMP/ro-merge-deps/node_modules/acorn" RO_ESLINT_SCOPE_PATH="$RUNNER_TEMP/ro-merge-deps/node_modules/eslint-scope" node .github/scripts/merge-bundles.mjs "$base" "$upstream"
           # Recalculate the offline cache for the merged, not upstream-only, tree.
           python3 scripts/update-precache.py
           git add -- ro-survivors-frontend-2026-12-02/sw.js
