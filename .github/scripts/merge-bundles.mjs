@@ -110,5 +110,18 @@ if(initialSettlementConflict) {
   parse(arenaSource);
   writeFileSync(arenaPath,arenaSource);
   git('add','--',arenaPath);
-  console.log('Reconciled browser harness and added legacy prize migration regression coverage.');
+  // Upstream extracts Rw into an isolated VM. Supply the real retained
+  // stage-record dependency, rather than bypassing its behavior in tests.
+  const achievement = 'tests/standalone-achievements.test.mjs';
+  let achievementSource = git('show',upstream+':'+achievement);
+  const importLine = 'import vm from "node:vm";';
+  const contextLine = '    isStandaloneGame: () => true, _e:';
+  assert.equal(achievementSource.split(importLine).length,2);
+  assert.equal(achievementSource.split(contextLine).length,2);
+  achievementSource = achievementSource.replace(importLine,importLine+'\nimport { recordStandaloneStageRun } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";')
+    .replace(contextLine,'    recordStandaloneStageRun,\n'+contextLine);
+  parse(achievementSource);
+  writeFileSync(achievement,achievementSource);
+  git('add','--',achievement);
+  console.log('Reconciled browser harness, original achievement fixtures, and legacy prize regression coverage.');
 }
