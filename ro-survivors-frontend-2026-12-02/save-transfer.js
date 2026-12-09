@@ -1,5 +1,6 @@
 import { validStandalonePresets, validStandaloneStageRecords } from "./standalone-content.js";
 import { STANDALONE_TOWER_RESUME_WINDOW } from "./standalone-tower.js";
+import { installSnapshotUI } from "./snapshot-ui.js";
 
 const format = "ro-survivors-save";
 const version = 1;
@@ -382,6 +383,11 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
     importButton.textContent = importTitle();
   }
 
+  installSnapshotUI({actions,isSelecting,
+    read:()=>makeSave(readProgress(localStorage)),
+    validate:save=>{const text=JSON.stringify(save);if(new Blob([text]).size>maxFileBytes)throw Error("Save too large");return readSave(text,rules);},
+    restore:save=>{replaceStandaloneProgress(localStorage,readProgress(localStorage),save.data);refresh();},
+  });
   updateLabels();
   window.addEventListener("ro-lang", updateLabels);
   actions.classList.remove("hidden");

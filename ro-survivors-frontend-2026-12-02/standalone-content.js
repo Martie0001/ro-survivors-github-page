@@ -156,6 +156,8 @@ export function persistStandaloneSettlement(storage, entries) {
     error.rollbackFailed = rollbackFailed;
     throw error;
   }
+  // A backup observer may react only after the native transaction succeeds.
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("ro-native-save"));
 }
 // Local personal records begin with the first settled run after this feature
 // is installed. Legacy character totals cannot be attributed to stages.

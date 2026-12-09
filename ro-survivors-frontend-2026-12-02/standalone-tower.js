@@ -102,6 +102,7 @@ export function createStandaloneTowerStore(adapters) {
     sync(saveCharacter, {
       ...state.character, endless: state.progress, standaloneTower: state.metadata,
     });
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("ro-native-save"));
   };
   const sessionOf = (state, run, statuses = ["active"]) => {
     const session = state.metadata.session;

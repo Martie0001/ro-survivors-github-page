@@ -35,7 +35,8 @@ def main():
                  "standalone-jeweler.js", "standalone-content.js", "standalone-content.css",
                  "standalone-battle-controls.js", "standalone-tower.js", "standalone-tower-runtime.js",
                  "standalone-pyramid-player.js", "standalone-pyramid-status.js",
-                 "standalone-pyramid.js", "standalone-stage-state.js"):
+                 "standalone-pyramid.js", "standalone-stage-state.js",
+                 "save-snapshots.js", "snapshot-ui.js"):
         if name not in paths:
             paths.append(name)
     entries = []
