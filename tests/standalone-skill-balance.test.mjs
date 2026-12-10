@@ -31,12 +31,23 @@ test("upstream four kicks choose stronger power and multiply damage by 2.5", () 
 test("second-job damage floor preserves healing, buff, control, orbit and higher existing scale", () => {
   const context = vm.createContext({rt: {}, AT: {}, PT: {}, ET: {}, Kf: {}, CT: {}, Uf: 3, uf: id => context.PT[id], cf: () => [], j1: () => null, Wf: row => {context.rt[row.id] = row;}, hy: 8});
   vm.runInContext(constants + extract("function Ye(t,e,a,o,s,n=hy)", "const Tp=") + extract("function Ae(t,e,a,o,s,n,r=8)", "function YT("), context);
-  for (const [id, type, base, expected] of [["bowling_bash","area",1,1.3],["sanctuary","area",1,1],["deluge","area",1,1],["buff_example","buff",1,1],["control_example","control",1,1],["orbit_example","orbit",1,1],["strong_example","area",1.8,1.8]]) {
+  // Test the invariant separately from upstream's versioned balance tables.
+  // A newer upstream may intentionally change these multipliers; the formula,
+  // exclusions and higher base scale must still work without undoing its tuning.
+  const second = vm.runInContext("typeof SECOND_JOB_DAMAGE_TUNING === 'undefined' ? {} : SECOND_JOB_DAMAGE_TUNING", context);
+  const first = vm.runInContext("typeof FIRST_JOB_DAMAGE_TUNING === 'undefined' ? {} : FIRST_JOB_DAMAGE_TUNING", context);
+  const factor = id => (second[id] ?? 1) * (first[id] ?? 1);
+  for (const [id, type, base, expectedFloor] of [["bowling_bash","area",1,1.3],["sanctuary","area",1,1],["deluge","area",1,1],["buff_example","buff",1,1],["control_example","control",1,1],["orbit_example","orbit",1,1],["strong_example","area",1.8,1.8],["untuned_second_job_example","area",1,1.3]]) {
     context.Ae(id,id,id,{cd: 4,type,tags: []},()=>"",()=>({dmgScale:base,cooldown:()=>4}));
-    assert.equal(context.rt[id].create().dmgScale,expected,id);
+    assert.equal(context.rt[id].create().dmgScale,expectedFloor*factor(id),id);
+  }
+  for(const [id,expected] of Object.entries(second)) {
+    if(context.rt[id])continue;
+    context.Ae(id,id,id,{cd:4,type:"area",tags:[]},()=>"",()=>({dmgScale:1,cooldown:()=>4}));
+    assert.equal(context.rt[id].create().dmgScale,1.3*expected*(first[id]??1),id);
   }
   context.AT.bash = 4;
   context.PT.bash = "area";
   context.Ye("bash","bash","bash",()=>"",()=>({dmgScale:1,cooldown:()=>4}));
-  assert.equal(context.rt.bash.create().dmgScale,1);
+  assert.equal(context.rt.bash.create().dmgScale,factor("bash"));
 });
