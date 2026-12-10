@@ -171,7 +171,7 @@
   background: #24418e;
   border-color: #172c64;
 }
-#battle-controls .battle-control.active:not([data-battle-control="speed"]) .battle-control-check {
+#battle-controls .battle-control.active:not([data-battle-control="speed"]):not([data-battle-control="enemySpeed"]) .battle-control-check {
   display: block;
 }
 #battle-controls .battle-control:focus-visible {

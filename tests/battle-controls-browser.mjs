@@ -55,12 +55,12 @@ try {
   await page.evaluate(() => window.__battleTest.start());
   const control = key => page.locator(`[data-battle-control="${key}"]`);
   assert.equal(await control("speed").count(), 1);
-  assert.equal(await page.locator("#battle-controls > button").getAttribute("data-battle-control"), "speed");
+  assert.deepEqual(await page.locator("#battle-controls > button").evaluateAll(buttons=>buttons.map(b=>b.dataset.battleControl)), ["speed","enemySpeed"]);
   assert.equal(await page.locator("#battle-auto-title").textContent(), "自動");
   assert.deepEqual(await page.locator(".battle-auto-controls .battle-control-label").allTextContents(), ["略過展示", "選取卡片", "選取寶箱"]);
   assert.equal(await page.evaluate(() => window.__battleTest.speed()), 1);
 
-  for (const expected of [2, 3, 1]) {
+  for (const expected of [2, 3, 4, 5, 1]) {
     await control("speed").click();
     const frame = await page.evaluate(() => ({ speed: window.__battleTest.speed(),
       difficulty: window.__battleTest.world().difficulty.pace, elapsed: window.__battleTest.frame() }));
@@ -72,8 +72,14 @@ try {
   await page.keyboard.press("Enter");
   assert.equal(await page.evaluate(() => window.__battleTest.speed()), 2);
   assert.equal(await page.locator("#speed-btn").isVisible(), false, "Keep a single speed indicator");
-  assert.equal(await control("speed").getAttribute("aria-label"), "速度 2×");
+  assert.equal(await control("speed").getAttribute("aria-label"), "遊速 2×");
 
+  for (const expected of [1.5,1.75,2,3,4,5,1]) {
+    await control("enemySpeed").click();
+    assert.equal(await page.evaluate(()=>window.__battleTest.world().difficulty.speed),expected);
+    assert.equal(await control("enemySpeed").getAttribute("aria-label"),`敵速 ${expected}×`);
+  }
+  await control("enemySpeed").click();
   await control("autoPick").click();
   await control("autoChest").click();
   const auto = await page.evaluate(async () => {
@@ -93,10 +99,12 @@ try {
   });
   assert.equal(auto.pick, true);
   assert.equal(auto.chest, true);
+  assert.equal(auto.saved.difficulty.speed,1.5);
   assert.equal(auto.saved.autoPick, 1);
   assert.equal(auto.saved.autoChest, 1);
   await page.evaluate(saved => window.__battleTest.start(saved), auto.saved);
   assert.equal(await page.evaluate(() => window.__battleTest.speed()), 2);
+  assert.equal(await page.evaluate(()=>window.__battleTest.world().difficulty.speed),1.5);
   assert.equal(await control("autoPick").getAttribute("aria-pressed"), "true");
   assert.equal(await control("autoChest").getAttribute("aria-pressed"), "true");
   await control("autoPick").click();
@@ -180,7 +188,7 @@ try {
     assert.ok(bounds.x>=0&&bounds.y>=0&&bounds.right<=width&&bounds.bottom<=height, JSON.stringify({name,bounds}));
     assert.deepEqual(bounds.overlaps, [], JSON.stringify({name,bounds}));
     assert.ok(bounds.width/bounds.zoom<=56, JSON.stringify({name,bounds}));
-    assert.ok(bounds.width*bounds.height/(bounds.zoom*bounds.zoom)<12500, JSON.stringify({name,bounds}));
+    assert.ok(bounds.width*bounds.height/(bounds.zoom*bounds.zoom)<15300, JSON.stringify({name,bounds}));
     assert.ok(bounds.heights.every(h=>h/bounds.zoom>=(bounds.touch?43.9:31.9)), JSON.stringify({name,bounds}));
     const selected = await control("autoPick").evaluate(button => {
       const style=getComputedStyle(button);
@@ -198,7 +206,7 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log("Battle controls passed: 1/2/3x simulation and keyboard, auto choices/payment, resume, compact rewards, exit, desktop/mobile/landscape layout.");
+  console.log("Battle controls passed: 1/2/3/4/5x simulation, enemy speed and keyboard, auto choices/payment, resume, compact rewards, exit, desktop/mobile/landscape layout.");
 } catch (error) {
   if(page) {
     await page.screenshot({path:fileURLToPath(new URL("failure.png",artifacts))}).catch(()=>{});
