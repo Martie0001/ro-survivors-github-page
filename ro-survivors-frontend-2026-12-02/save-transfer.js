@@ -388,7 +388,7 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
   installSnapshotUI({actions,isSelecting,
     read:()=>makeSave(readProgress(localStorage)),
     validate:save=>{const text=JSON.stringify(save);if(new Blob([text]).size>maxFileBytes)throw Error("Save too large");return readSave(text,rules);},
-    restore:save=>{replaceStandaloneProgress(localStorage,readProgress(localStorage),save.data);refresh();},
+    restore:save=>{replaceProgress(localStorage,readProgress(localStorage),save.data);refresh();},
   });
   updateLabels();
   window.addEventListener("ro-lang", updateLabels);
