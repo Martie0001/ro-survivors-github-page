@@ -47,19 +47,22 @@ export function installSnapshotUI({actions,read,validate,restore,isSelecting}){
         nextResumeAt=now+settings.interval*60000;
       }
       if(changed)previous=current;
-      if(currentScene!==previousScene)sceneStart=current;
+      if(currentScene!==previousScene){sceneStart=current;if(currentScene==="select"&&parentOrigin)window.parent.postMessage({channel:"enroth-save-v1",event:"selection"},parentOrigin);}
       previousScene=currentScene;
     }finally{busy=false;}
   }
-  async function apply(save){
+  async function apply(save,{emptyOnly=false,expectedDigest=null}={}){
     if(!isSelecting())throw Error("請返回角色選擇畫面");
     if(busy)throw Error("存檔處理中");
     const validated=validate(save);
     busy=true;
     try{
-      const backup=await createSnapshot({read:()=>validate(read()),kind:"before-restore",label:"還原前備份",settings});
+      const before=read(),signature=progressSignature(before);
+      if(emptyOnly&&hasSavedProgress(before))throw Error("本機已有進度，請手動選擇還原");
+      if(expectedDigest){const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(signature));const actual=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");if(actual!==expectedDigest)throw Error("本機進度已變更，請重新比較");}
+      const backup=await createSnapshot({read:()=>validate(before),kind:"before-restore",label:"還原前備份",settings});
       emit(backup);
-      if(!isSelecting())throw Error("請返回角色選擇畫面");
+      if(!isSelecting()||progressSignature(read())!==signature)throw Error("本機進度或畫面已變更，請重新比較");
       restore(validated);
       previous=read();sceneStart=previous;previousScene=scene();pendingProgressAt=0;nextResumeAt=0;
     }finally{busy=false;}
@@ -100,9 +103,9 @@ export function installSnapshotUI({actions,read,validate,restore,isSelecting}){
     parentOrigin=event.origin;
     let value;
     try{
-      if(m.action==="list")value={rows:await listSnapshots(),settings,hasProgress:hasSavedProgress(read()),isSelecting:isSelecting()};
+      if(m.action==="list"||m.action==="state"){const rows=await listSnapshots(),current=read();value={rows,settings,hasProgress:hasSavedProgress(current),isSelecting:isSelecting(),...(m.action==="state"?{save:current}: {})};}
       else if(m.action==="capture"){if(!isSelecting()&&m.kind!=="auto")throw Error("請先返回角色選擇畫面");value=await capture(m.kind==="manual"?"manual":"auto",m.label);}
-      else if(m.action==="restore"){if(m.emptyOnly&&hasSavedProgress(read()))throw Error("本機已有進度，請手動選擇還原");await apply(m.save);value=true;}
+      else if(m.action==="restore"){await apply(m.save,{emptyOnly:m.emptyOnly===true,expectedDigest:m.expectedDigest});value=true;}
       else if(m.action==="settings")value=updateSettings(m.settings);
       else throw Error("Unknown snapshot action");
       event.source.postMessage({channel:m.channel,id:m.id,ok:true,value},event.origin);
