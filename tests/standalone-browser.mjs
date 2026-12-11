@@ -1863,9 +1863,10 @@ try {
     const t = window.__roTest, c = t.make('swordsman');
     const difficulty = {...t.An, bank:1, pace:3};
     if (t.normalizeDifficulty(difficulty,true).pace !== 3
-        || t.normalizeDifficulty({...difficulty,pace:4},true).pace !== 1
-        || t.normalizeDifficulty({...difficulty,pace:5},true).pace !== 1) {
-      throw Error('Normal stage speed must support 1–3x and reject the test-only 4/5x settings');
+        || t.normalizeDifficulty({...difficulty,pace:4},true).pace !== 4
+        || t.normalizeDifficulty({...difficulty,pace:5},true).pace !== 5
+        || t.normalizeDifficulty({...difficulty,pace:5},false).pace !== 1) {
+      throw Error('Standalone speed must support 1–5x while non-extended settings retain the original limit');
     }
     try {
       t.close();await t.start(c,undefined,difficulty,'prontera');
@@ -1887,7 +1888,7 @@ try {
       t.close();await t.start(c,saved,difficulty,'prontera');
       w=t.getWorld();await w.world3d.whenReady();
       if (w.hp !== hp) throw Error('Resuming a normal run must preserve its saved HP');
-      return {hpLost:before-hp,directDamage:baseHit,procDamage:10,resumedHp:w.hp,maxSpeed:3};
+      return {hpLost:before-hp,directDamage:baseHit,procDamage:10,resumedHp:w.hp,maxSpeed:5};
     } finally {t.close();}
   });
 
