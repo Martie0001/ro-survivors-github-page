@@ -55,9 +55,20 @@ try {
   await page.evaluate(() => window.__battleTest.start());
   const control = key => page.locator(`[data-battle-control="${key}"]`);
   assert.equal(await control("speed").count(), 1);
-  assert.deepEqual(await page.locator("#battle-controls > button").evaluateAll(buttons=>buttons.map(b=>b.dataset.battleControl)), ["speed","enemySpeed"]);
-  assert.equal(await page.locator("#battle-auto-title").textContent(), "自動");
-  assert.deepEqual(await page.locator(".battle-auto-controls .battle-control-label").allTextContents(), ["略過展示", "選取卡片", "選取寶箱"]);
+  assert.equal(await page.locator("#battle-controls > button").getAttribute("data-battle-control"), "speed");
+  const autoTitle = page.locator("#battle-auto-title");
+  assert.equal(await autoTitle.textContent(), "自動");
+  assert.equal(await autoTitle.getAttribute("aria-expanded"), "true", "Desktop starts with the auto group open");
+  assert.equal(await control("autoPick").isVisible(), true);
+  await autoTitle.click();
+  assert.equal(await autoTitle.getAttribute("aria-expanded"), "false");
+  assert.equal(await control("autoPick").isVisible(), false);
+  assert.equal(await page.evaluate(() => window.__battleTest.speed()), 1, "Collapsing does not touch battle state");
+  await page.evaluate(() => window.__battleTest.start());
+  assert.equal(await autoTitle.getAttribute("aria-expanded"), "false", "The collapsed group is remembered");
+  await autoTitle.click();
+  assert.equal(await control("autoPick").isVisible(), true);
+  assert.deepEqual(await page.locator(".battle-auto-controls .battle-control-label").allTextContents(), ["略過展示", "選取卡片", "選取寶箱", "選取神祇"]);
   assert.equal(await page.evaluate(() => window.__battleTest.speed()), 1);
 
   for (const expected of [2, 3, 4, 5, 1]) {
@@ -72,7 +83,8 @@ try {
   await page.keyboard.press("Enter");
   assert.equal(await page.evaluate(() => window.__battleTest.speed()), 2);
   assert.equal(await page.locator("#speed-btn").isVisible(), false, "Keep a single speed indicator");
-  assert.equal(await control("speed").getAttribute("aria-label"), "遊速 2×");
+  assert.equal(await control("speed").getAttribute("aria-label"), "戰鬥加速 2×");
+  assert.equal(await control("speed").locator(".battle-control-label").textContent(), "2×");
 
   for (const expected of [1.5,1.75,2,3,4,5,1]) {
     await control("enemySpeed").click();
@@ -148,6 +160,72 @@ try {
   await page.locator("#drop-reveal").waitFor({state:"hidden"});
   assert.equal(await page.evaluate(() => window.__battleTest.world().state), "playing");
 
+  // Lv 20 deity: its own auto switch on the bar and in its picker; auto
+  // cards and auto chests leave it to the player.
+  const topSkills = () => page.evaluate(() => {
+    const w=window.__battleTest.world();w.level=20;
+    const rank=id=>w.weapons.find(x=>x.id===id)?.rank??0,skills=w.skillDeitySkills();
+    const best=Math.max(...skills.map(rank));
+    return skills.filter(id=>rank(id)===best);
+  });
+  const deityState = () => page.evaluate(() => {const w=window.__battleTest.world();
+    return {state:w.state,deity:w.runItems.skillDeity()?.item??null,pending:w.skillDeityPending,auto:w.autoDeity,
+      slot:!!document.querySelector("#runitems [data-pick-deity]"),
+      picker:!document.querySelector("#picker").classList.contains("hidden")};});
+  const deityAuto = page.locator("#pk-bar .pk-act", {hasText:"自動神祇"});
+
+  await control("autoPick").click();
+  await control("autoChest").click();
+  await topSkills();
+  assert.equal(await page.evaluate(() => window.__battleTest.world().askSkillDeity()), true);
+  await page.locator("#picker").waitFor({state:"visible"});
+  assert.equal(await deityAuto.count(), 1, "The deity picker offers its own auto button");
+  await page.waitForTimeout(1200);
+  await page.keyboard.press("1");
+  await page.locator("#picker").waitFor({state:"hidden"});
+  const picked = await deityState();
+  assert.deepEqual([picked.state, picked.pending, picked.auto], ["playing", false, false], JSON.stringify(picked));
+  assert.ok(picked.deity, JSON.stringify(picked));
+
+  await page.evaluate(() => window.__battleTest.start());
+  const fromMenu = await topSkills();
+  await page.evaluate(() => window.__battleTest.world().askSkillDeity());
+  await page.locator("#picker").waitFor({state:"visible"});
+  await page.waitForTimeout(1200);
+  await page.screenshot({path:fileURLToPath(new URL("deity-picker.png",artifacts))});
+  await deityAuto.click();
+  await page.locator("#picker").waitFor({state:"hidden"});
+  const menu = await deityState();
+  assert.deepEqual([menu.state, menu.auto], ["playing", true], JSON.stringify(menu));
+  assert.ok(fromMenu.includes(menu.deity), JSON.stringify({fromMenu,menu}));
+  // The bar refreshes with the HUD each frame; the test holds the ticker.
+  await page.evaluate(() => window.__battleTest.hud().update());
+  assert.equal(await control("autoDeity").getAttribute("aria-pressed"), "true");
+  const saved = await page.evaluate(() => window.__battleTest.world().snapshot());
+  assert.equal(saved.autoDeity, 1);
+  await page.evaluate(saved => window.__battleTest.start(saved), saved);
+  assert.equal(await control("autoDeity").getAttribute("aria-pressed"), "true");
+
+  await page.evaluate(() => window.__battleTest.start());
+  const waiting = await topSkills();
+  await page.evaluate(() => window.__battleTest.hud().update());
+  assert.equal((await deityState()).slot, true, "A missing deity shows the slot's pick button");
+  await control("autoDeity").click();
+  const filled = await deityState();
+  assert.deepEqual([filled.state, filled.picker, filled.auto], ["playing", false, true], JSON.stringify(filled));
+  assert.ok(waiting.includes(filled.deity), JSON.stringify({waiting,filled}));
+
+  await page.evaluate(() => window.__battleTest.start());
+  await control("autoDeity").click();
+  const top = await topSkills();
+  assert.equal(await page.evaluate(() => window.__battleTest.world().askSkillDeity()), true);
+  await page.evaluate(() => new Promise(resolve => queueMicrotask(resolve)));
+  const chosen = await deityState();
+  assert.deepEqual([chosen.state, chosen.picker, chosen.pending], ["playing", false, false], JSON.stringify(chosen));
+  assert.ok(top.includes(chosen.deity), JSON.stringify({top,chosen}));
+  await control("autoDeity").click();
+  await page.evaluate(() => window.__battleTest.start());
+
   // Native tower/story pickers and speed rules remain separate.
   await page.evaluate(() => {
     const t=window.__battleTest;t.close();
@@ -166,6 +244,8 @@ try {
       await page.goto(url,{waitUntil:"domcontentloaded"});
       await page.waitForFunction(()=>window.__battleTest&&!document.querySelector("#sp-play").disabled,undefined,{timeout:120000});
       await page.evaluate(()=>window.__battleTest.start());
+      assert.equal(await page.locator("#battle-auto-title").getAttribute("aria-expanded"), String(!touch), "Phones start collapsed, desktops open");
+      if(touch) await page.locator("#battle-auto-title").tap();
       await control("speed")[touch?"tap":"click"]();
       await control("autoPick")[touch?"tap":"click"]();
       assert.equal(await page.evaluate(()=>window.__battleTest.speed()),2);
@@ -183,12 +263,16 @@ try {
         zoom:Number(getComputedStyle(el).zoom)||1,
         touch:matchMedia("(pointer: coarse)").matches,
         width:r.width,height:r.height,
-        heights:[...el.querySelectorAll("button")].map(b=>b.getBoundingClientRect().height)};
+        heights:[...el.querySelectorAll(".battle-control:not([data-battle-control=speed])")].map(b=>b.getBoundingClientRect().height),
+        rows:["[data-battle-control=speed]","#battle-auto-title"].map(s=>el.querySelector(s).getBoundingClientRect().height)};
     });
     assert.ok(bounds.x>=0&&bounds.y>=0&&bounds.right<=width&&bounds.bottom<=height, JSON.stringify({name,bounds}));
     assert.deepEqual(bounds.overlaps, [], JSON.stringify({name,bounds}));
     assert.ok(bounds.width/bounds.zoom<=56, JSON.stringify({name,bounds}));
-    assert.ok(bounds.width*bounds.height/(bounds.zoom*bounds.zoom)<15300, JSON.stringify({name,bounds}));
+    // Five toggles plus the open auto-group header row: the four-button budget (12500) scaled by 11/8.
+    assert.ok(bounds.width*bounds.height/(bounds.zoom*bounds.zoom)<17200, JSON.stringify({name,bounds}));
+    assert.equal(bounds.rows[0], bounds.rows[1], JSON.stringify({name,bounds,note:"Speed matches the 自動 header"}));
+    assert.ok(bounds.rows[0]/bounds.zoom>=(bounds.touch?31.9:27.9), JSON.stringify({name,bounds}));
     assert.ok(bounds.heights.every(h=>h/bounds.zoom>=(bounds.touch?43.9:31.9)), JSON.stringify({name,bounds}));
     const selected = await control("autoPick").evaluate(button => {
       const style=getComputedStyle(button);
@@ -206,7 +290,7 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log("Battle controls passed: 1/2/3/4/5x simulation, enemy speed and keyboard, auto choices/payment, resume, compact rewards, exit, desktop/mobile/landscape layout.");
+  console.log("Battle controls passed: 1/2/3x simulation and keyboard, auto choices/payment, auto deity, resume, compact rewards, exit, desktop/mobile/landscape layout.");
 } catch (error) {
   if(page) {
     await page.screenshot({path:fileURLToPath(new URL("failure.png",artifacts))}).catch(()=>{});

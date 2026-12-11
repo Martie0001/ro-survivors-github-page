@@ -170,11 +170,12 @@ try{
   legacyProbe=await createLegacyChatProbe(legacyClient,town.room,legacyPose);
   await c.page.screenshot({path:fileURLToPath(new URL("party-room-mobile.png",results)),animations:"disabled"});
   await openPartyUI(a);await a.page.screenshot({path:fileURLToPath(new URL("party-room-desktop.png",results)),animations:"disabled"});
-  // The leader reuses the native stage picker, limited to original co-op stages.
+  // The leader reuses the native stage picker, limited to original co-op stages, Pyramid and Orc Village.
   assert.equal(await b.page.locator('[data-party-action="trip"]').count(),0);
   await a.page.locator('[data-party-action="trip"]').click();await a.page.locator('#stages:not(.hidden)').waitFor();
-  assert.deepEqual(await a.page.locator('#stg-list .stg-card').evaluateAll(cards=>cards.map(card=>Number(card.dataset.i))),[0,1,2,3,4,5,6,7,8,9,11]);
+  assert.deepEqual(await a.page.locator('#stg-list .stg-card').evaluateAll(cards=>cards.map(card=>Number(card.dataset.i))),[0,1,2,3,4,5,6,7,8,9,10,11,13]);
   assert.equal(await a.page.locator('#stg-list .stg-card').count(),PARTY_STAGES.length);
+  assert.doesNotMatch(await a.page.locator('#stg-list .stg-card[data-i="11"]').getAttribute('class'),/\bsoon\b/,'Orc Village is no longer coming soon');
   await a.page.screenshot({path:fileURLToPath(new URL("party-stage-picker.png",results)),animations:"disabled"});
   await a.page.locator('#stg-close').click();await a.page.locator('.standalone-party .party-trip').waitFor();
   await a.page.locator('[data-party-action="trip"]').click();await a.page.locator('#stg-list .stg-card[data-i="0"]').click();await a.page.locator('#stg-go').click();
@@ -222,7 +223,14 @@ try{
     if(await person.page.locator('[data-party-action="close"]').isVisible())await person.page.locator('[data-party-action="close"]').click();
     const size=person.page.viewportSize(),box=await panel.boundingBox();
     assert.ok(box.x>=0&&box.y>=0&&box.x+box.width<=size.width+1&&box.y+box.height<=size.height+1);
-    assert.ok(box.x+box.width>size.width*0.6&&box.y+box.height>size.height*0.6,"party window sits bottom right");
+    if(size.width>600)assert.ok(box.x+box.width>size.width*0.6&&box.y+box.height>size.height*0.6,"party window sits bottom right");
+    else{
+      // Phones dock it under the minimap so the bottom row stays free for the NPC prompt.
+      const map=await person.page.locator('.town-minimap').boundingBox();
+      assert.ok(box.x+box.width>size.width*0.9&&box.y>=map.y+map.height,"phone party window sits under the minimap");
+      const prompt=await person.page.evaluate(()=>{const node=document.getElementById('lobby-prompt'),was=node.className,text=node.innerHTML;node.textContent='與圖書館員交談';node.classList.remove('hidden');const r=node.getBoundingClientRect();node.className=was;node.innerHTML=text;return {x:r.x,y:r.y,width:r.width,height:r.height};});
+      assert.ok(box.y+box.height<=prompt.y||box.x>=prompt.x+prompt.width,"phone party window clears the NPC talk prompt");
+    }
   }
   await a.page.screenshot({path:fileURLToPath(new URL("party-window-desktop.png",results)),animations:"disabled"});
   await c.page.screenshot({path:fileURLToPath(new URL("party-window-mobile.png",results)),animations:"disabled"});
@@ -254,7 +262,7 @@ try{
         const win=await visible('#town-party-window'),where=`${label} chat ${chatOpen?'open':'closed'}`;
         assert.ok(win.x>=0&&win.y>=0&&win.x+win.width<=size.width+1&&win.y+win.height<=size.height+1,`party window inside viewport (${where})`);
         if(chatOpen)assert.ok(apart(await visible('#lobby-chat'),win),`chat and party window do not overlap (${where})`);
-        for(const control of ['.town-actions','.town-minimap'])assert.ok(apart(await visible(control),win),`${control} and party window do not overlap (${where})`);
+        for(const control of ['.town-heading','.town-actions','.town-minimap'])assert.ok(apart(await visible(control),win),`${control} and party window do not overlap (${where})`);
         for(const target of ['#town-party-window .pw-toggle','#town-party-window .pw-member:last-child','[data-party-window="open"]']){
           await c.page.locator(target).scrollIntoViewIfNeeded();
           const reachable=await c.page.locator(target).evaluate(node=>{const r=node.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return r.bottom<=innerHeight+1&&r.top>=-1&&!!hit&&node.contains(hit);});
@@ -342,6 +350,28 @@ try{
   assert.ok(report.mobileBattleGeometry.chat.bottom<=report.mobileBattleGeometry.skills.y,"chat must clear the skill bar");
   assert.ok(report.mobileBattleGeometry.inputHeight>=42);
   assert.equal(report.mobileBattleGeometry.focusRule,true);
+  // The native touch layout pins an open or typing chat under the top HUD and
+  // re-pins it on resize; in battle it must stay above the skill bar instead.
+  const chatBelowHud=async(label)=>{
+    const {chat,skills,toggle,hud}=await c.page.evaluate(()=>{const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return{x:r.x,y:r.y,right:r.right,bottom:r.bottom};};return{chat:rect("lobby-chat"),skills:rect("skillbar"),toggle:rect("chat-toggle"),hud:rect("basic-info")};});
+    assert.ok(chat.bottom<=skills.y,`chat clears the skill bar (${label})`);
+    assert.ok(chat.y>hud.bottom,`chat stays below the top HUD (${label})`);
+    // The lifted chat leaves the corner beside the centred skill bar free for its toggle.
+    assert.ok(toggle.y>=chat.bottom&&toggle.right<=skills.x&&toggle.bottom>skills.y,`chat toggle sits in the bottom-left corner (${label})`);
+  };
+  assert.equal(await c.page.evaluate(()=>document.documentElement.classList.contains("touch")),true,"mobile client uses the touch layout");
+  await c.page.locator('#chat-input').focus();await c.page.waitForTimeout(50);
+  assert.equal(await c.page.locator('#lobby-chat.typing.open').count(),1);
+  await chatBelowHud("typing");
+  await c.page.locator('#chat-input').blur();
+  await c.page.locator('#chat-toggle').click();await c.page.locator('#lobby-chat.collapsed').waitFor({state:'attached'});
+  const collapsed=await c.page.evaluate(()=>({toggle:document.getElementById("chat-toggle").getBoundingClientRect().toJSON(),skills:document.getElementById("skillbar").getBoundingClientRect().toJSON()}));
+  assert.ok(collapsed.toggle.bottom<=collapsed.skills.y||collapsed.toggle.right<=collapsed.skills.x,"collapsed chat toggle clears the skill bar");
+  await c.page.locator('#chat-toggle').click();await c.page.locator('#lobby-chat:not(.collapsed)').waitFor();
+  await c.page.evaluate(()=>window.dispatchEvent(new Event("resize")));await c.page.waitForTimeout(50);
+  await chatBelowHud("reopened");
+  const desktopChat=await a.page.evaluate(()=>({chat:document.getElementById("lobby-chat").getBoundingClientRect().toJSON(),height:innerHeight}));
+  assert.ok(desktopChat.height-desktopChat.chat.bottom<=24,"desktop party chat stays at the bottom left");
   await a.page.screenshot({path:fileURLToPath(new URL("party-combat-desktop.png",results)),animations:"disabled"});
   await c.page.screenshot({path:fileURLToPath(new URL("party-combat-mobile.png",results)),animations:"disabled"});
   for(const [label,size] of [['landscape',{width:844,height:390}],['tablet',{width:768,height:1024}]]){
@@ -349,6 +379,9 @@ try{
     const box=await c.page.locator('#lobby-chat').boundingBox(),skills=await c.page.locator('#skillbar').boundingBox();
     assert.ok(box.x>=0&&box.y>=0&&box.x+box.width<=size.width&&box.y+box.height<=size.height);
     assert.ok(box.x+box.width<=skills.x||box.x>=skills.x+skills.width||box.y+box.height<=skills.y);
+    if(label==='landscape')assert.ok(box.x<size.width/2&&box.x+box.width<=skills.x,'landscape chat sits bottom left, beside the skill bar');
+    const toggle=await c.page.locator('#chat-toggle').boundingBox();
+    assert.ok(toggle.x<=16&&toggle.x+toggle.width<=skills.x&&toggle.y+toggle.height>skills.y&&(toggle.x+toggle.width<=box.x||toggle.y>=box.y+box.height),`chat toggle sits in the bottom-left corner (${label})`);
     await c.page.screenshot({path:fileURLToPath(new URL(`party-combat-${label}.png`,results)),animations:'disabled'});
   }
   await c.page.setViewportSize({width:390,height:844});
@@ -357,7 +390,62 @@ try{
   for(const person of people)await person.page.evaluate(()=>{window.__partyTest.world().autoPick=false;});
   await host.page.evaluate(()=>{const w=window.__partyTest.world();w.gainExp((w.expNext-w.exp+0.1)/w.coop.expMult(w.stats.expMult));});
   for(const person of people)await person.page.waitForFunction(()=>window.__partyTest.world().state==="levelup");
-  for(const person of people){await person.page.evaluate(()=>window.__partyTest.choose());await person.page.waitForTimeout(100);}
+  // Choosing never pauses a party battle: the picker's own clock keeps running,
+  // and whoever has already picked keeps fighting without waiting for the rest.
+  for(const person of people){const before=await person.page.evaluate(()=>window.__partyTest.world().time);await person.page.waitForFunction(t=>window.__partyTest.world().time>t+0.2,before);}
+  // The picker is a compact row that leaves the fight visible and only its buttons take input.
+  const pickerLayout=page=>page.evaluate(()=>{
+    const cards=[...document.querySelectorAll("#pk-cards .pk-card")].map(card=>card.getBoundingClientRect()),first=cards[0];
+    const tops=cards.map(card=>card.top);
+    return{count:cards.length,centre:(Math.min(...cards.map(card=>card.left))+Math.max(...cards.map(card=>card.right)))/2-innerWidth/2,rows:Math.max(...tops)-Math.min(...tops)<first.height/2?1:2,top:Math.min(...cards.map(card=>card.top)),bottom:Math.max(...cards.map(card=>card.bottom)),
+      backdrop:getComputedStyle(document.getElementById("picker")).pointerEvents,card:{x:first.x+first.width/2,y:first.y+first.height/2},x:window.__partyTest.world().player.x};
+  });
+  await a.page.waitForTimeout(1800);
+  const desktopPicker=await pickerLayout(a.page),phonePicker=await pickerLayout(c.page);
+  await a.page.screenshot({path:fileURLToPath(new URL("party-picker-desktop.png",results)),animations:"disabled"});
+  await c.page.screenshot({path:fileURLToPath(new URL("party-picker-mobile.png",results)),animations:"disabled"});
+  report.pickerLayouts={desktop:desktopPicker,phone:phonePicker};
+  assert.equal(await c.page.locator("#pk-timer").evaluate(el=>getComputedStyle(el,"::after").content),'" (可按數字鍵選取)"');
+  for(const layout of [desktopPicker,phonePicker]){assert.ok(layout.count>=1);assert.equal(layout.rows,1);assert.equal(layout.backdrop,"none");}
+  for(const layout of [desktopPicker,phonePicker])assert.ok(Math.abs(layout.centre)<12,"the card row is centred");
+  assert.ok(desktopPicker.top>390,"desktop cards sit below the player's head");
+  assert.ok(phonePicker.bottom<844/2,"phone cards sit above the player");
+  // A keyboard picks with number keys; whoever has picked keeps fighting without waiting for the rest.
+  await a.page.keyboard.press("1");
+  await a.page.waitForFunction(()=>window.__partyTest.world().state==="playing");
+  await a.page.waitForTimeout(300);
+  assert.equal(await a.page.evaluate(()=>window.__partyTest.world().state),"playing");
+  assert.equal(await a.page.locator("#party-wait:not(.hidden)").count(),0);
+  for(const person of [b,c])assert.equal(await person.page.evaluate(()=>window.__partyTest.world().state),"levelup");
+  report.levelChoicesKeepBattleRunning=true;
+  // While still choosing, a desktop player moves with the keyboard and with mouse hold-to-move.
+  const bX=()=>b.page.evaluate(()=>window.__partyTest.world().player.x);
+  let beforeMove=await bX();
+  await b.page.keyboard.down("ArrowRight");await b.page.waitForTimeout(350);await b.page.keyboard.up("ArrowRight");
+  assert.ok(await bX()-beforeMove>20,"keyboard moves while choosing");
+  const ground={x:1100,y:450};
+  assert.equal(await b.page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.tagName,ground),"CANVAS");
+  beforeMove=await bX();
+  await b.page.mouse.move(ground.x,ground.y);await b.page.mouse.down();await b.page.waitForTimeout(600);await b.page.mouse.up();
+  assert.ok(await bX()-beforeMove>20,"mouse hold-to-move works while choosing");
+  assert.equal(await b.page.evaluate(()=>window.__partyTest.world().state),"levelup");
+  report.movesWhileChoosing=true;
+  // On a phone one finger keeps steering with the floating joystick while another taps a card.
+  const stick={x:60,y:500,id:0};
+  assert.equal(await c.page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.tagName,stick),"CANVAS");
+  const touch=await c.page.context().newCDPSession(c.page);
+  await touch.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[stick]});
+  for(let step=1;step<=6;step++){await touch.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{...stick,x:stick.x+step*12}]});await c.page.waitForTimeout(40);}
+  const held={...stick,x:stick.x+72};
+  await c.page.waitForFunction(x=>window.__partyTest.world().player.x>x+20,phonePicker.x);
+  assert.equal(await c.page.evaluate(()=>window.__partyTest.world().state),"levelup");
+  await touch.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[held,{x:phonePicker.card.x,y:phonePicker.card.y,id:1}]});
+  await c.page.waitForTimeout(60);
+  await touch.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[held]});
+  await c.page.waitForFunction(()=>window.__partyTest.world().state==="playing");
+  await touch.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  report.secondFingerPicksWhileSteering=true;
+  await b.page.evaluate(()=>window.__partyTest.choose());await b.page.waitForTimeout(100);
   for(const person of people)await person.page.waitForFunction(()=>window.__partyTest.world().state==="playing");
   report.coordinatedLevelChoices=true;
   for(const person of people)await person.page.evaluate(()=>{const w=window.__partyTest.world();w.hp=Math.max(1,w.stats.maxHp/2);});
@@ -365,7 +453,7 @@ try{
   await host.page.evaluate(()=>window.__partyTest.world().collect({kind:'meat',value:10}));
   for(const [index,person] of people.entries())await person.page.waitForFunction(before=>window.__partyTest.world().hp>before,beforeHealing[index]);
   report.sharedHealingPickup=true;
-  await c.page.evaluate(()=>{const w=window.__partyTest.world();w.god=false;w.hurtPlayer(w.stats.maxHp*10,undefined,true);});
+  await c.page.evaluate(()=>{const w=window.__partyTest.world();w.god=false;w.pickShieldUntil=0;w.hurtPlayer(w.stats.maxHp*10,undefined,true);});
   await c.page.waitForFunction(()=>window.__partyTest.world().player.dead);
   const down=await c.page.evaluate(()=>({x:window.__partyTest.world().player.x,y:window.__partyTest.world().player.y}));
   for(const person of [a,b])await person.page.evaluate(pos=>{const w=window.__partyTest.world();w.player.x=pos.x;w.player.y=pos.y;},down);
@@ -481,6 +569,30 @@ try{
   await a.page.locator('[data-party-action="start"]').click();
   for(const person of people)await person.page.waitForFunction(()=>{const w=window.__partyTest.world();return w?.coop?.started&&w.coop.mates.size===2&&w.state!=="over";},null,{timeout:60000});
   report.teamKeptAfterBattle=true;
+  // A member who drops and reloads mid-battle goes straight back into the
+  // running battle from the south gate, instead of waiting there for a start.
+  const dropped=people.find(person=>person!==a);
+  await dropped.page.reload({waitUntil:"domcontentloaded"});
+  for(const person of people.filter(person=>person!==dropped))await person.page.waitForFunction(()=>window.__partyTest.world().coop.mates.size===1,null,{timeout:20000});
+  await dropped.page.waitForFunction(()=>window.__partyTest&&!document.querySelector("#sp-play").disabled,null,{timeout:120000});
+  await dropped.page.locator("#sp-play").click();await dropped.page.locator("#charselect:not(.hidden)").waitFor();
+  await dropped.page.evaluate(({name,job})=>window.__partyTest.make(name,job),{name:dropped.name,job:dropped.job});await dropped.page.locator("#btn-town").click();
+  await dropped.page.waitForFunction(()=>{const w=window.__partyTest.world();return w?.standaloneParty&&w.coop?.started&&w.coop.mates.size===2&&w.state==="playing";},null,{timeout:60000});
+  for(const person of people)await person.page.waitForFunction(()=>{const w=window.__partyTest.world();return w.coop.mates.size===2&&w.state!=="over";},null,{timeout:20000});
+  assert.equal(await dropped.page.locator("#south-gate-town").isVisible().catch(()=>false),false,"the battle replaces the south gate");
+  report.reloadRejoinsRunningBattle=true;console.log("Reload rejoins the running battle passed");
+  // Going to the central plaza after the reload instead: the plaza offers the
+  // battle that is still running, and accepting it goes back through the south gate.
+  await dropped.page.reload({waitUntil:"domcontentloaded"});
+  for(const person of people.filter(person=>person!==dropped))await person.page.waitForFunction(()=>window.__partyTest.world().coop.mates.size===1,null,{timeout:20000});
+  await dropped.page.waitForFunction(()=>window.__partyTest&&!document.querySelector("#sp-play").disabled,null,{timeout:120000});
+  await dropped.page.locator("#sp-play").click();await dropped.page.locator("#charselect:not(.hidden)").waitFor();
+  await dropped.page.evaluate(({name,job})=>window.__partyTest.make(name,job),{name:dropped.name,job:dropped.job});await dropped.page.locator("#btn-play").click();
+  await dropped.page.locator("#npc-dialog:not(.hidden) #npc-name",{hasText:"組隊戰鬥"}).waitFor({timeout:120000});
+  await dropped.page.locator("#npc-options button",{hasText:"回到戰鬥"}).click();
+  await dropped.page.waitForFunction(()=>{const w=window.__partyTest.world();return w?.standaloneParty&&w.coop?.started&&w.coop.mates.size===2&&w.state==="playing";},null,{timeout:60000});
+  for(const person of people)await person.page.waitForFunction(()=>{const w=window.__partyTest.world();return w.coop.mates.size===2&&w.state!=="over";},null,{timeout:20000});
+  report.plazaOffersRunningBattle=true;console.log("Central plaza offers the running battle passed");
   assert.deepEqual(report.battleDestinations,[battleURL.replace(/^http/,"ws")+"/socket"]);
   assert.deepEqual(report.errors,[]);report.ok=true;
 }catch(error){

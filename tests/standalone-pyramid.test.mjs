@@ -41,7 +41,7 @@ function fixture({ stage = "pyramid", mobDmg = 1, t3Boss = false } = {}) {
   }
   vm.runInContext(extract(main, "const stageEnemyDefinitions=", "const _2="), context);
   vm.runInContext("const Ep=" + extract(main, "Ep={", ",Mo=").slice(3) + ";", context);
-  vm.runInContext("const pyramid=" + extract(data, ",pyramid:{", ",prt_castle:{").slice(9) + ";", context);
+  vm.runInContext("const pyramid=" + extract(data, ",pyramid:{", ",orc_village:{").slice(9) + ";", context);
   vm.runInContext("const methods={" + [
     extract(main, "spawnEnemy(e,t,s=!0,n,o=!1){", "addRareBoss(){"),
     extract(main, "spawn(e){var c,u;", "spawnAnchors(){"),
@@ -176,7 +176,7 @@ test("clock migration preserves pre-MVP runs, untimed arenas and other stages", 
   assert.equal(ordinary.saveClock().mvpTime, undefined);
 });
 
-test("pyramid enemies use the stage's level range without mutating shared monster definitions", () => {
+test("pyramid enemies sit at the top of the stage's level range without mutating shared monster definitions", () => {
   const f = fixture();
   // Exercise production spawning with inert scaling adapters for normal mobs.
   Object.assign(f.game, { nextEliteAt: Infinity });
@@ -185,7 +185,8 @@ test("pyramid enemies use the stage's level range without mutating shared monste
   for (const id of new Set(PYRAMID_WAVES.flatMap(wave => wave.pool))) {
     const original = { ...definitions[id] };
     const enemy = f.spawn(id);
-    assert.equal(enemy.def.level, 41, id);
+    // Lv 44 is the top of the recommended 41–44 range, so no player in range loses experience.
+    assert.equal(enemy.def.level, 44, id);
     assert.equal(enemy.def.id, id);
     assert.equal(enemy.def.hp, original.hp);
     assert.equal(enemy.def.damage, original.damage);
@@ -194,7 +195,7 @@ test("pyramid enemies use the stage's level range without mutating shared monste
     for (const key of Object.keys(original)) assert.equal(definitions[id][key], original[key]);
     assert.equal(f.spawn(id).def, enemy.def, "stage definitions must retain identity across spawns");
   }
-  assert.deepEqual(["ghostring", "deviling", "osiris"].map(id => f.spawn(id).def.level), [42, 43, 44]);
+  assert.deepEqual(["ghostring", "deviling", "osiris"].map(id => f.spawn(id).def.level), [44, 44, 44]);
   const ordinary = fixture({ stage: "payon" });
   assert.deepEqual(["ghostring", "deviling", "osiris"].map(id => ordinary.spawn(id).def.level), [13, 23, 44]);
 });
