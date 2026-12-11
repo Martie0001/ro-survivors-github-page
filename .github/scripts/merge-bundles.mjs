@@ -76,6 +76,40 @@ for (const path of modified(ours).filter(path=>upstreamPaths.has(path))) {
   console.log('Declaration-level upstream-first merge: '+path);
 }
 
+// The upstream battle engine still caps catch-up to five steps and uses the
+// original spawn cadence. Retain the fork's opt-in solo 4x/5x step budget and
+// enemy-speed spawn factor without changing upstream's unrelated game logic.
+const mainBundlePath = build+'main-B5fPZH1M.js';
+if (existsSync(mainBundlePath)) {
+  const original = git('show',ours+':'+mainBundlePath);
+  let main = readFileSync(mainBundlePath,'utf8');
+  if (original.includes('Co.STEP*battleStepBudget(') &&
+      !main.includes('Co.STEP*battleStepBudget(')) {
+    const before = 'this.stepAcc+e,Co.STEP*5';
+    assert.equal(main.split(before).length,2,'Upstream changed the battle step budget');
+    main = main.replace(before,
+      'this.stepAcc+e,Co.STEP*battleStepBudget(this.difficulty.pace,isStandaloneGame()&&!this.coop&&!this.standaloneParty&&!this.endless&&!this.isStory)');
+  }
+  if (original.includes('const extraSpawn=extraEnemySpawnFactor(') &&
+      !main.includes('const extraSpawn=extraEnemySpawnFactor(')) {
+    const fromStart=original.indexOf('const extraSpawn=extraEnemySpawnFactor(');
+    const fromEnd=original.indexOf('}spawnAnchors(){',fromStart);
+    const toStart=main.indexOf('if(!(i>=n.maxAlive*l*r))for(this.spawnAcc+=e*n.perSecond*l*r;');
+    const toEnd=main.indexOf('}spawnAnchors(){',toStart);
+    assert.ok(fromStart>=0&&fromEnd>fromStart&&toStart>=0&&toEnd>toStart,
+      'Upstream changed the battle spawn implementation');
+    main=main.slice(0,toStart)+original.slice(fromStart,fromEnd)+main.slice(toEnd);
+  }
+  assert.ok(main.includes('Co.STEP*battleStepBudget('),'Solo speed step budget was lost');
+  assert.ok(main.includes('const extraSpawn=extraEnemySpawnFactor('),'Solo enemy spawn factor was lost');
+  if (main !== readFileSync(mainBundlePath,'utf8')) {
+    parse(main);
+    writeFileSync(mainBundlePath,main);
+    git('add','--',mainBundlePath);
+    console.log('Retained solo speed step budget and enemy spawn factor.');
+  }
+}
+
 // Keep the original upstream helper name for its arena save round-trip test
 // while preserving the fork's transactional implementation and exported API.
 // This compatibility change is needed only for the known renamed helper.
@@ -98,6 +132,92 @@ if (existsSync(transferPath) && existsSync(arenaPath)) {
     writeFileSync(transferPath,source);
     git('add','--',transferPath);
     console.log('Preserved transactional save helper with upstream-compatible name.');
+  }
+}
+
+// A new upstream control may share the same UI declaration as a fork-only
+// speed control. Keep upstream's layout/Deity behavior and retain the fork's
+// independent local speed and default-preference controls.
+const battleControlsPath = 'ro-survivors-frontend-2026-12-02/standalone-battle-controls.js';
+if (existsSync(battleControlsPath)) {
+  const original = git('show',ours+':'+battleControlsPath);
+  let current = readFileSync(battleControlsPath,'utf8');
+  if (original.includes('export function readBattleDefaults(') &&
+      !current.includes('export function readBattleDefaults(')) {
+    const start = original.indexOf('const DEFAULTS_KEY =');
+    const end = original.indexOf('const icon =',start);
+    assert.ok(start>=0 && end>start, 'Cannot retain fork battle preferences');
+    assert.equal(current.split('const icon =').length,2);
+    current = current.replace('const icon =',original.slice(start,end)+'const icon =');
+  }
+  if (original.includes('export function nextEnemySpeed(')) {
+    const replaceOnce = (before,after) => {
+      assert.equal(current.split(before).length,2, 'Battle control integration changed: '+before);
+      current = current.replace(before,after);
+    };
+    if (!current.includes('["speed", "enemySpeed",')) {
+      replaceOnce(': ["speed", "compact",',': ["speed", "enemySpeed", "compact",');
+    }
+    const appendControl = (marker,definition) => {
+      const start=current.indexOf(marker);
+      assert.ok(start>=0,'Missing battle control UI section: '+marker);
+      const end=current.indexOf('\n  };',start);
+      assert.ok(end>start,'Malformed battle control UI section: '+marker);
+      if (!current.slice(start,end).includes('enemySpeed:')) {
+        current=current.slice(0,end)+'\n    enemySpeed: '+definition+','+current.slice(end);
+      }
+    };
+    appendControl('const labels = {',
+      '() => text("Velocidad de enemigos", "Enemy speed", "敵人速度", "Velocidade dos inimigos", "敵の速度")');
+    appendControl('const shortLabels = {',
+      '() => text(`${getEnemySpeed()}×`, `Mob ${getEnemySpeed()}×`, `敵速 ${getEnemySpeed()}×`, `${getEnemySpeed()}×`, `敵速 ${getEnemySpeed()}×`)');
+    appendControl('const hints = {',
+      'text("1× → 1.5× → 1.75× → 2× → 3× → 4× → 5×", "Cycle enemy movement speed; spawn frequency rises above 1.75×.", "循環切換敵速；超過 1.75× 時增加生成頻率。", "Alternar velocidade dos inimigos.", "敵の速度を切り替えます。")');
+    current=current.replaceAll('1× → 2× → 3× → 1×','1× → 2× → 3× → 4× → 5× → 1×');
+    if (current.includes('(key === "speed" ? root : autoList)')) {
+      replaceOnce('(key === "speed" ? root : autoList)',
+        '(key === "speed" || key === "enemySpeed" ? root : autoList)');
+    }
+    if (current.includes('game.autoDeity, getSpeed(), game.player.dead, labels.speed()]')) {
+      replaceOnce('game.autoDeity, getSpeed(), game.player.dead, labels.speed()]',
+        'game.autoDeity, getSpeed(), getEnemySpeed(), game.player.dead, labels.speed(), labels.enemySpeed()]');
+    }
+    if (current.includes('key === "speed" ? fullLabel : shortLabels[key]() + suffix')) {
+      replaceOnce('key === "speed" ? fullLabel : shortLabels[key]() + suffix',
+        'key === "speed" ? fullLabel : key === "enemySpeed" ? shortLabels[key]() : shortLabels[key]() + suffix');
+    }
+    assert.ok(current.includes('["speed", "enemySpeed",'),'Enemy-speed button was lost');
+    assert.ok(current.includes('getEnemySpeed(), game.player.dead'),'Enemy-speed updates were lost');
+    assert.ok(current.includes('key === "enemySpeed" ? shortLabels[key]()'),'Enemy-speed accessibility was lost');
+    assert.ok(current.includes('1× → 2× → 3× → 4× → 5× → 1×'),'Extended battle speeds were lost');
+  }
+  if (current !== readFileSync(battleControlsPath,'utf8')) {
+    parse(current);
+    writeFileSync(battleControlsPath,current);
+    git('add','--',battleControlsPath);
+    console.log('Retained independent local speed and preferences within upstream battle UI.');
+  }
+}
+
+// Reconcile the independent speed regression with the upstream Deity test.
+// The merged packed bundle uses a newer declaration header for difficulty.
+const battleTestsPath = 'tests/battle-controls.test.mjs';
+if (existsSync(battleTestsPath)) {
+  const original = git('show',ours+':'+battleTestsPath);
+  let source = readFileSync(battleTestsPath,'utf8');
+  if (original.includes('battleSpeedOptions(false)')) {
+    source = source.replace('["speed","compact","autoPick","autoChest","autoDeity"]',
+      '["speed","enemySpeed","compact","autoPick","autoChest","autoDeity"]');
+    source = source.replace('source.indexOf("const _2=.5,SN=1e5,")',
+      'source.lastIndexOf("const ",source.indexOf("MN=2.5,Fi=["))');
+    assert.ok(source.includes('["speed","enemySpeed","compact"'),'Lost local speed regression expectations');
+    assert.ok(source.includes('source.lastIndexOf("const ",source.indexOf("MN=2.5,Fi=["))'),
+      'Difficulty test needs an updated declaration boundary');
+  }
+  if (source !== readFileSync(battleTestsPath,'utf8')) {
+    parse(source);
+    writeFileSync(battleTestsPath,source);
+    git('add','--',battleTestsPath);
   }
 }
 
@@ -128,13 +248,45 @@ if(initialSettlementConflict) {
   console.log('Reconciled browser harness, original achievement fixtures, and legacy prize regression coverage.');
 }
 
-// A line or declaration merge can silently remove a needed import or helper.
-// Detect these concrete runtime regressions before launching expensive tests.
+// A declaration merge can retain a call while dropping its import. Restore
+// only named imports that actually existed in one of the two parents, then
+// reject any still-unresolved runtime bindings instead of publishing them.
 const unresolved = source => new Set(scope.analyze(parse(source),{
   ecmaVersion:2022,sourceType:'module',optimistic:true,ignoreEval:true
 }).globalScope.through.map(r=>r.identifier.name));
-for (const path of modified(ours).filter(path=>upstreamPaths.has(path))) {
-  const known = new Set([...unresolved(git('show',ours+':'+path)),...unresolved(git('show',upstream+':'+path))]);
-  const dangling = [...unresolved(readFileSync(path,'utf8'))].filter(name=>!known.has(name)).sort();
-  assert.deepEqual(dangling,[], 'Unresolved merged runtime dependencies: '+path);
+const modifiedTests = revision => git('diff','--no-renames','--name-only','-z','--diff-filter=M',
+  ancestor,revision,'--','tests/').split('\0').filter(path=>path.endsWith('.test.mjs'));
+const upstreamTests = new Set(modifiedTests(upstream));
+const sharedTests = modifiedTests(ours).filter(path=>upstreamTests.has(path));
+for (const path of [...modified(ours).filter(path=>upstreamPaths.has(path)),...sharedTests]) {
+  const parents = [git('show',ours+':'+path),git('show',upstream+':'+path)];
+  const known = new Set(parents.flatMap(source=>[...unresolved(source)]));
+  let merged = readFileSync(path,'utf8');
+  const missing = () => [...unresolved(merged)].filter(name=>!known.has(name)).sort();
+  if (missing().length) {
+    const imports = new Map();
+    for (const source of parents) {
+      for (const statement of parse(source).body) {
+        if (statement.type !== 'ImportDeclaration') continue;
+        for (const specifier of statement.specifiers) {
+          if (specifier.type !== 'ImportSpecifier' || imports.has(specifier.local.name)) continue;
+          imports.set(specifier.local.name,
+            'import { '+source.slice(specifier.start,specifier.end)+' } from '+JSON.stringify(statement.source.value)+';');
+        }
+      }
+    }
+    const restored = [];
+    for (const name of missing()) {
+      if (!imports.has(name)) continue;
+      merged = imports.get(name)+'\n'+merged;
+      restored.push(name);
+    }
+    if (restored.length) {
+      parse(merged);
+      writeFileSync(path,merged);
+      git('add','--',path);
+      console.log('Restored existing module imports: '+path+' ('+restored.join(', ')+')');
+    }
+  }
+  assert.deepEqual(missing(),[], 'Unresolved merged runtime dependencies: '+path);
 }
