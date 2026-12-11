@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { restorePyramidCombat } from "../ro-survivors-frontend-2026-12-02/standalone-stage-state.js";
+import { extraEnemySpawnFactor } from "../ro-survivors-frontend-2026-12-02/standalone-battle-controls.js";
 import { PYRAMID_MONSTERS, PYRAMID_WAVES } from "../ro-survivors-frontend-2026-12-02/standalone-pyramid.js";
 
 const root = new URL("../ro-survivors-frontend-2026-12-02/", import.meta.url);
@@ -25,6 +26,7 @@ function fixture({ stage = "pyramid", mobDmg = 1, t3Boss = false } = {}) {
     tb: 120, fr: 1e12, rM: 0, lM: 1, H: { music() {} }, d: text => text,
     qj: () => ({ hp: 1, damage: 1, gems: 1 }),
     restorePyramidCombat, pyramidStateAdapters: {},
+    extraEnemySpawnFactor, isStandaloneGame: () => true,
     um: class {
       constructor(def, x, y, multiplier) {
         Object.assign(this, { def, x, y, damage: def.damage, maxHp: def.hp * multiplier,
@@ -56,7 +58,7 @@ function fixture({ stage = "pyramid", mobDmg = 1, t3Boss = false } = {}) {
     entityLayer: { addChild() {} }, bossBrain: () => ({}),
     time: 0, waveTime: 0, hostLag: 0, nextBoss: 0, netLeft: null, mvpUntil: -1,
     nextHordeAt: Infinity, closeAt: -1, lullUntil: 0, spawnAcc: 0, mobHp: 1,
-    difficulty: { count: 1 }, arenaSpot: () => ({ x: 20, y: 40 }),
+    difficulty: { count: 1, speed: 1 }, arenaSpot: () => ({ x: 20, y: 40 }),
     spawnPoint: () => ({ x: 20, y: 40 }),
     events: { onBosses() {}, onAnnounce() {} },
     clearMobs() { this.bossArena = true; },

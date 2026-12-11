@@ -71,6 +71,24 @@ for (const path of modified(ours).filter(path=>upstreamPaths.has(path))) {
     merged = reconcileSettlement(merged, versions[1], versions[2], parse);
     console.log('Integrated original direct prize and party return with atomic local settlement.');
   }
+  if (path === build+'main-B5fPZH1M.js' && !initialSettlementConflict) {
+    const declaration = (source,name) => {
+      const matches = parse(source).body.filter(node=>
+        node.type === 'FunctionDeclaration' && node.id?.name === name);
+      assert.equal(matches.length,1,'Missing or ambiguous '+name+' in main bundle');
+      return source.slice(matches[0].start,matches[0].end);
+    };
+    const localSettlement = declaration(versions[1],'Rw');
+    const mergedSettlement = declaration(merged,'Rw');
+    if (localSettlement.includes('settlement=null') &&
+        !mergedSettlement.includes('settlement=null')) {
+      assert.equal(declaration(versions[2],'Rw'),declaration(versions[0],'Rw'),
+        'Upstream changed settlement semantics; manual reconciliation required');
+      merged = merged.replace(mergedSettlement,localSettlement);
+      parse(merged);
+      console.log('Preserved transactional local settlement over unchanged upstream Rw.');
+    }
+  }
   writeFileSync(path,merged);
   git('add','--',path);
   console.log('Declaration-level upstream-first merge: '+path);
