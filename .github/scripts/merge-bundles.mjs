@@ -34,7 +34,7 @@ function records(source) {
 // For a shared function with transactional local changes, merge individual
 // JavaScript tokens without choosing either side on overlapping edits.
 // Preserve whitespace/comments by storing the exact source between token ends.
-function mergeSettlementTokens(base,ours,upstream) {
+function mergeSettlementTokens(base,ours,upstream,required) {
   const temp = mkdtempSync(join(tmpdir(),'ro-settlement-merge-'));
   try {
     const paths = ['ours','base','upstream'].map(name=>join(temp,name));
@@ -55,8 +55,7 @@ function mergeSettlementTokens(base,ours,upstream) {
     assert.equal(result.status,0,'Overlapping settlement changes require manual reconciliation');
     const merged = result.stdout.trimEnd().split('\n').filter(Boolean).map(line=>JSON.parse(line)).join('');
     parse(merged);
-    assert.ok(merged.includes('settlement=null') && merged.includes('structuredClone(original)') &&
-      merged.includes('Object.assign(original,a)') && merged.includes('result:e,achievementBefore'),
+    assert.ok(required.every(marker=>merged.includes(marker)),
       'Transactional settlement boundary was lost');
     return merged;
   } finally {
@@ -111,17 +110,21 @@ for (const path of modified(ours).filter(path=>upstreamPaths.has(path))) {
       assert.equal(matches.length,1,'Missing or ambiguous '+name+' in main bundle');
       return source.slice(matches[0].start,matches[0].end);
     };
-    const localSettlement = declaration(versions[1],'Rw');
-    const mergedSettlement = declaration(merged,'Rw');
-    if (localSettlement.includes('settlement=null') &&
-        !mergedSettlement.includes('settlement=null')) {
-      const baseSettlement = declaration(versions[0],'Rw');
-      const upstreamSettlement = declaration(versions[2],'Rw');
+    for (const [name,required] of [
+      ['Rw',['settlement=null','structuredClone(original)','Object.assign(original,a)','result:e,achievementBefore']],
+      ['Pc',['showStandaloneSettlementError(error,()=>Pc(a,e))','s=Rw(Ht,result,local?','if(local){Js=!0;Wf();']],
+      ['standaloneSecondJobCharacter',['finishing=false','!finishing&&Ah(a.id)']]
+    ]) {
+      const localSettlement = declaration(versions[1],name);
+      const mergedSettlement = declaration(merged,name);
+      if (!required.every(marker=>localSettlement.includes(marker))) continue;
+      const baseSettlement = declaration(versions[0],name);
+      const upstreamSettlement = declaration(versions[2],name);
       const reconciled = upstreamSettlement === baseSettlement ? localSettlement :
-        mergeSettlementTokens(baseSettlement,localSettlement,upstreamSettlement);
+        mergeSettlementTokens(baseSettlement,localSettlement,upstreamSettlement,required);
       merged = merged.replace(mergedSettlement,()=>reconciled);
       parse(merged);
-      console.log('Preserved transactional local settlement and compatible upstream edits.');
+      console.log('Preserved transactional local '+name+' and compatible upstream edits.');
     }
   }
   writeFileSync(path,merged);
@@ -147,11 +150,16 @@ if (existsSync(mainBundlePath)) {
       !main.includes('const extraSpawn=extraEnemySpawnFactor(')) {
     const fromStart=original.indexOf('const extraSpawn=extraEnemySpawnFactor(');
     const fromEnd=original.indexOf('}spawnAnchors(){',fromStart);
-    const toStart=main.indexOf('if(!(i>=n.maxAlive*l*r))for(this.spawnAcc+=e*n.perSecond*l*r;');
-    const toEnd=main.indexOf('}spawnAnchors(){',toStart);
-    assert.ok(fromStart>=0&&fromEnd>fromStart&&toStart>=0&&toEnd>toStart,
+    // Keep the upstream opening wave and account for its actual spawn count.
+    // Refuse an unknown cadence shape instead of replacing new game logic.
+    const count = main.includes('if(!(i+opened>=n.maxAlive*l*r))for(this.spawnAcc+=e*n.perSecond*l*r;') ? 'i+opened' : 'i';
+    const cadence = 'if(!('+count+'>=n.maxAlive*l*r))for(this.spawnAcc+=e*n.perSecond*l*r;this.spawnAcc>=1;){this.spawnAcc-=1;const h=this.mixPool??n.pool;this.spawnEnemy(h[Math.floor(ge()*h.length)],o)}';
+    assert.ok(fromStart>=0&&fromEnd>fromStart&&main.split(cadence).length===2,
       'Upstream changed the battle spawn implementation');
-    main=main.slice(0,toStart)+original.slice(fromStart,fromEnd)+main.slice(toEnd);
+    const overlay = original.slice(fromStart,fromEnd)
+      .replace('i>=n.maxAlive*l*r',count+'>=n.maxAlive*l*r')
+      .replace('Math.ceil(n.maxAlive*l*r)-i','Math.ceil(n.maxAlive*l*r)-('+count+')');
+    main=main.replace(cadence,()=>overlay);
   }
   assert.ok(main.includes('Co.STEP*battleStepBudget('),'Solo speed step budget was lost');
   assert.ok(main.includes('const extraSpawn=extraEnemySpawnFactor('),'Solo enemy spawn factor was lost');
