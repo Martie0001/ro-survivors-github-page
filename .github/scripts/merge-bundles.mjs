@@ -31,6 +31,39 @@ function records(source) {
   return chunks;
 }
 
+// For a shared function with transactional local changes, merge individual
+// JavaScript tokens without choosing either side on overlapping edits.
+// Preserve whitespace/comments by storing the exact source between token ends.
+function mergeSettlementTokens(base,ours,upstream) {
+  const temp = mkdtempSync(join(tmpdir(),'ro-settlement-merge-'));
+  try {
+    const paths = ['ours','base','upstream'].map(name=>join(temp,name));
+    for (const [i,source] of [ours,base,upstream].entries()) {
+      const chunks = [];
+      let cursor = 0;
+      for (const token of acorn.tokenizer(source,{ecmaVersion:'latest',sourceType:'module'})) {
+        chunks.push(source.slice(cursor,token.end));
+        cursor = token.end;
+      }
+      if (cursor < source.length) chunks.push(source.slice(cursor));
+      assert.equal(chunks.join(''),source);
+      writeFileSync(paths[i],chunks.map(s=>JSON.stringify(s)).join('\n')+'\n');
+    }
+    const result = spawnSync('git',['merge-file','--diff-algorithm=histogram','-p',...paths],{
+      encoding:'utf8',maxBuffer:100*1024*1024
+    });
+    assert.equal(result.status,0,'Overlapping settlement changes require manual reconciliation');
+    const merged = result.stdout.trimEnd().split('\n').filter(Boolean).map(line=>JSON.parse(line)).join('');
+    parse(merged);
+    assert.ok(merged.includes('settlement=null') && merged.includes('structuredClone(original)') &&
+      merged.includes('Object.assign(original,a)') && merged.includes('result:e,achievementBefore'),
+      'Transactional settlement boundary was lost');
+    return merged;
+  } finally {
+    rmSync(temp,{recursive:true,force:true});
+  }
+}
+
 function mergeLogical(base,ours,upstream) {
   if (ours === base) return upstream;
   if (upstream === base || ours === upstream) return ours;
@@ -82,11 +115,13 @@ for (const path of modified(ours).filter(path=>upstreamPaths.has(path))) {
     const mergedSettlement = declaration(merged,'Rw');
     if (localSettlement.includes('settlement=null') &&
         !mergedSettlement.includes('settlement=null')) {
-      assert.equal(declaration(versions[2],'Rw'),declaration(versions[0],'Rw'),
-        'Upstream changed settlement semantics; manual reconciliation required');
-      merged = merged.replace(mergedSettlement,localSettlement);
+      const baseSettlement = declaration(versions[0],'Rw');
+      const upstreamSettlement = declaration(versions[2],'Rw');
+      const reconciled = upstreamSettlement === baseSettlement ? localSettlement :
+        mergeSettlementTokens(baseSettlement,localSettlement,upstreamSettlement);
+      merged = merged.replace(mergedSettlement,()=>reconciled);
       parse(merged);
-      console.log('Preserved transactional local settlement over unchanged upstream Rw.');
+      console.log('Preserved transactional local settlement and compatible upstream edits.');
     }
   }
   writeFileSync(path,merged);
