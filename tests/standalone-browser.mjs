@@ -44,9 +44,11 @@ const url = await new Promise((resolve, reject) => {
 // are never written into the shipped game or the user's browser profile.
 const hook = `
 window.__roTest={camera:ut,movementScale:pm,skillDeityMinimum:Hu.level,
- OI,II,BI,Aw,vg,yg,st,io,Yo,Pt,js,za,Wt,Ae,Zt,It,we,Gr,na,f_,PB,qB,QU,A3,
+ OI,II,BI,Aw,vg,yg,K5,st,io,Yo,Pt,js,za,Wt,Ae,Zt,It,we,Gr,na,f_,PB,qB,QU,A3,Xe,
  Rw,ao,ob,Rk,ub,Lh,ig,kn,X5,Ta,RE,Cn,Qs,ox,I1,e3,sC,MI,Bc,ww,D5,b9,g9,$h,ug,Rc,Lv,
- achievements:aC,saveAchievements:ad,closeStylist:t3,
+ Ao,Lo,W5,Ym,hl,We,R3,Tw,zu,qE,bb,Wi,
+ refineStandaloneGear,openSmith:WU,openShop:KU,Kd,Vd,orePrice:id=>hb[id],ic,pb,au,Ut,
+ achievements:aC,saveAchievements:ad,achievementState:wa,openChronicle:RG,perkPoints:()=>kb(wa()),perkUses:_I,openPetKeeper:f9,closeStylist:t3,
  talentTreeHtml:FA,talentTooltip:zf,
  showArmorer:VU,openCollection,collectionAdapters,createStandaloneCollectionStore,Ri,Xo,Wl,Ca,
  openFestival:()=>x9(localFestivalControls,()=>{}),festivalInfo:localFestivalControls.info,festivalDefs:()=>({balls:Fc,frags:vi,incense:ku,cost:$b.incense,cosmetics:Xl.map(dx),cards:oR}),festivalOwned:()=>[...Jv()],festivalSlot:id=>_a[id].slot,festivalWorn:id=>og(id),festivalOdds:()=>({normal:pt.louyang.rare.chance,boost:$b.incenseChance}),festivalLight:uT,useLocalFestivalIncense,openCharacter:LG,
