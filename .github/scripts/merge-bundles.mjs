@@ -63,6 +63,42 @@ function mergeSettlementTokens(base,ours,upstream,required) {
   }
 }
 
+// The first Glast Heim advancement release inserted character mutations in
+// the exact block replaced by our transactional settlement. Move the known
+// mutation into the cloned character, then merge every other upstream edit.
+const glastRescueBlock = `
+    if (a && W.glastStory?.rescued) {
+      Ht.glastRescued = true;
+      const next = glastAdvancement(Ht);
+      if (next && W.glastStory.advanceTo === next.id) {
+        Ht.advancedJob = next.id;
+        W.jobLabel = Ju(Ht);
+      }
+    }`;
+function replaceSettlementBoundary(source, before, after) {
+  assert.equal(source.split(before).length,2,'Changed Glast settlement boundary: '+before.slice(0,80));
+  return source.replace(before,()=>after);
+}
+function mergeGlastSettlement(base, local, upstream, required, rw) {
+  const normalized = replaceSettlementBoundary(upstream,glastRescueBlock,'');
+  let pc = mergeSettlementTokens(base,local,normalized,required);
+  pc = replaceSettlementBoundary(pc,'const promotion=a&&W.promotion&&!p?W.promotion:null,storyLoot=a&&y?.story?W.storyLoot:[];',
+    'const glast=a&&W.glastStory?.rescued?{advanceTo:W.glastStory.advanceTo}:null;\nconst promotion=a&&W.promotion&&!p?W.promotion:null,storyLoot=a&&y?.story?W.storyLoot:[];');
+  // Preserve the original non-local path; local completion must not mutate
+  // the live character or the displayed job until the atomic write succeeds.
+  pc = replaceSettlementBoundary(pc,'if(!local){Js=!0;td(Ht.id);Wf();if(promotion)',
+    'if(!local){Js=!0;td(Ht.id);Wf();'+glastRescueBlock+'if(promotion)');
+  pc = replaceSettlementBoundary(pc,'local?{promotion,storyLoot,arena:',
+    'local?{promotion,storyLoot,glast,arena:');
+  pc = replaceSettlementBoundary(pc,'if(local){Js=!0;Wf();W.runLoot.push(...storyLoot)}',
+    'if(local){Js=!0;Wf();if(glast&&Ht.advancedJob&&glast.advanceTo===Ht.advancedJob)W.jobLabel=Ju(Ht);W.runLoot.push(...storyLoot)}');
+  rw = replaceSettlementBoundary(rw,'Jm.set(a,Jm.get(original));',
+    'Jm.set(a,Jm.get(original));\n  if(settlement.glast){\n    a.glastRescued=true;\n    const next=glastAdvancement(a);\n    if(next&&settlement.glast.advanceTo===next.id)a.advancedJob=next.id;\n  }');
+  parse(pc);
+  parse(rw);
+  return {pc,rw};
+}
+
 function mergeLogical(base,ours,upstream) {
   if (ours === base) return upstream;
   if (upstream === base || ours === upstream) return ours;
@@ -112,6 +148,7 @@ for (const path of modified(ours).filter(path=>upstreamPaths.has(path))) {
     };
     for (const [name,required] of [
       ['Rw',['settlement=null','structuredClone(original)','Object.assign(original,a)','result:e,achievementBefore']],
+      ['io',['settlement=false','persistStandaloneSettlement(ds,','settlement.consumeRun===false']],
       ['Pc',['showStandaloneSettlementError(error,()=>Pc(a,e))','s=Rw(Ht,result,local?','if(local){Js=!0;Wf();']],
       ['standaloneSecondJobCharacter',['finishing=false','!finishing&&Ah(a.id)']]
     ]) {
@@ -120,8 +157,19 @@ for (const path of modified(ours).filter(path=>upstreamPaths.has(path))) {
       if (!required.every(marker=>localSettlement.includes(marker))) continue;
       const baseSettlement = declaration(versions[0],name);
       const upstreamSettlement = declaration(versions[2],name);
-      const reconciled = upstreamSettlement === baseSettlement ? localSettlement :
-        mergeSettlementTokens(baseSettlement,localSettlement,upstreamSettlement,required);
+      let reconciled;
+      if (name === 'Pc' && !baseSettlement.includes('W.glastStory?.rescued') &&
+          !localSettlement.includes('W.glastStory?.rescued') &&
+          upstreamSettlement.includes('W.glastStory?.rescued')) {
+        const currentRw = declaration(merged,'Rw');
+        const adapted = mergeGlastSettlement(baseSettlement,localSettlement,upstreamSettlement,required,currentRw);
+        merged = replaceSettlementBoundary(merged,currentRw,adapted.rw);
+        reconciled = adapted.pc;
+        console.log('Moved Glast advancement into the atomic local settlement.');
+      } else {
+        reconciled = upstreamSettlement === baseSettlement ? localSettlement :
+          mergeSettlementTokens(baseSettlement,localSettlement,upstreamSettlement,required);
+      }
       merged = merged.replace(mergedSettlement,()=>reconciled);
       parse(merged);
       console.log('Preserved transactional local '+name+' and compatible upstream edits.');
@@ -139,7 +187,24 @@ const mainBundlePath = build+'main-B5fPZH1M.js';
 if (existsSync(mainBundlePath)) {
   const original = git('show',ours+':'+mainBundlePath);
   let main = readFileSync(mainBundlePath,'utf8');
-  if (original.includes('Co.STEP*battleStepBudget(') &&
+  const newAdvance = main.includes('advance(seconds, pace = 1)') &&
+    main.includes('this.stepAcc += Math.min(seconds, frameLimit) * pace;') &&
+    main.includes('W.advance(u.deltaMS/1e3,qc)');
+  const wantsExtendedPace = original.includes('battleSpeedOptions(');
+  if (wantsExtendedPace && newAdvance) {
+    // Upstream now applies pace once after clamping real frame time. Keep it,
+    // including the fixed world-boss pace; only extend ordinary local solo runs.
+    if (main.includes('W1(),qc=hh.includes(a)?a:1')) {
+      main = replaceSettlementBoundary(main,'W1(),qc=hh.includes(a)?a:1',
+        'W1(),qc=(isStandaloneGame()&&!!W&&!W.coop&&!W.standaloneParty&&!Ot&&!Ko&&!W.endless&&!W.isStory&&!W.script?.worldRun&&!W.pvp&&!W.glastStory?battleSpeedOptions(true):hh).includes(a)?a:1');
+    }
+    assert.ok(main.includes('battleSpeedOptions(true):hh'),'Extended local speed routing was lost');
+    // The original difficulty normalizer may be independently overwritten.
+    if (main.includes('t.pace=hh.includes(Number(t.pace))')) {
+      main = replaceSettlementBoundary(main,'t.pace=hh.includes(Number(t.pace))',
+        't.pace=battleSpeedOptions(e&&isStandaloneGame()).includes(Number(t.pace))');
+    }
+  } else if (original.includes('Co.STEP*battleStepBudget(') &&
       !main.includes('Co.STEP*battleStepBudget(')) {
     const before = 'this.stepAcc+e,Co.STEP*5';
     assert.equal(main.split(before).length,2,'Upstream changed the battle step budget');
@@ -152,16 +217,28 @@ if (existsSync(mainBundlePath)) {
     const fromEnd=original.indexOf('}spawnAnchors(){',fromStart);
     // Keep the upstream opening wave and account for its actual spawn count.
     // Refuse an unknown cadence shape instead of replacing new game logic.
-    const count = main.includes('if(!(i+opened>=n.maxAlive*l*r))for(this.spawnAcc+=e*n.perSecond*l*r;') ? 'i+opened' : 'i';
-    const cadence = 'if(!('+count+'>=n.maxAlive*l*r))for(this.spawnAcc+=e*n.perSecond*l*r;this.spawnAcc>=1;){this.spawnAcc-=1;const h=this.mixPool??n.pool;this.spawnEnemy(h[Math.floor(ge()*h.length)],o)}';
+    const hasEscortPace = main.includes('this.spawnAcc+=e*n.perSecond*pace*l*r;');
+    const upstreamRate = 'e*n.perSecond'+(hasEscortPace?'*pace':'')+'*l*r';
+    const count = main.includes('if(!(i+opened>=n.maxAlive*l*r))for(this.spawnAcc+='+upstreamRate+';') ? 'i+opened' : 'i';
+    const cadence = 'if(!('+count+'>=n.maxAlive*l*r))for(this.spawnAcc+='+upstreamRate+';this.spawnAcc>=1;){this.spawnAcc-=1;const h=this.mixPool??n.pool;this.spawnEnemy(h[Math.floor(ge()*h.length)],o)}';
     assert.ok(fromStart>=0&&fromEnd>fromStart&&main.split(cadence).length===2,
       'Upstream changed the battle spawn implementation');
-    const overlay = original.slice(fromStart,fromEnd)
+    let overlay = original.slice(fromStart,fromEnd)
       .replace('i>=n.maxAlive*l*r',count+'>=n.maxAlive*l*r')
       .replace('Math.ceil(n.maxAlive*l*r)-i','Math.ceil(n.maxAlive*l*r)-('+count+')');
+    if (hasEscortPace && !overlay.includes('n.perSecond*pace*')) {
+      overlay = replaceSettlementBoundary(overlay,'n.perSecond*l*r*extraSpawn','n.perSecond*pace*l*r*extraSpawn');
+      overlay = replaceSettlementBoundary(overlay,'&&!this.endless&&!this.isStory);',
+        '&&!this.endless&&!this.isStory&&!this.script?.worldRun&&!this.pvp&&!this.glastStory);');
+    }
     main=main.replace(cadence,()=>overlay);
   }
-  assert.ok(main.includes('Co.STEP*battleStepBudget('),'Solo speed step budget was lost');
+  if (newAdvance && main.includes('setSpeed:speed=>{if(W===game&&!Ot&&!Ko)oW(speed)},') &&
+      !main.includes('setEnemySpeed:speed=>')) {
+    main = replaceSettlementBoundary(main,'setSpeed:speed=>{if(W===game&&!Ot&&!Ko)oW(speed)},',
+      'setSpeed:speed=>{if(W===game&&!Ot&&!Ko)oW(speed)},\n    getEnemySpeed:()=>game.difficulty?.speed??1,\n    setEnemySpeed:speed=>{if(W===game&&!Ot&&!Ko&&!game.coop&&!game.standaloneParty&&!game.endless&&!game.isStory&&!game.script?.worldRun&&!game.pvp&&!game.glastStory)game.difficulty.speed=Math.min(5,Math.max(1,speed));},');
+  }
+  assert.ok(newAdvance || main.includes('Co.STEP*battleStepBudget('),'Solo speed step budget was lost');
   assert.ok(main.includes('const extraSpawn=extraEnemySpawnFactor('),'Solo enemy spawn factor was lost');
   if (main !== readFileSync(mainBundlePath,'utf8')) {
     parse(main);
@@ -267,10 +344,27 @@ if (existsSync(battleTestsPath)) {
   const original = git('show',ours+':'+battleTestsPath);
   let source = readFileSync(battleTestsPath,'utf8');
   if (original.includes('battleSpeedOptions(false)')) {
-    source = source.replace('["speed","compact","autoPick","autoChest","autoDeity"]',
+    source = source.replaceAll('["speed","compact","autoPick","autoChest","autoDeity"]',
       '["speed","enemySpeed","compact","autoPick","autoChest","autoDeity"]');
     source = source.replace('source.indexOf("const _2=.5,SN=1e5,")',
       'source.lastIndexOf("const ",source.indexOf("MN=2.5,Fi=["))');
+    if (readFileSync(mainBundlePath,'utf8').includes('advance(seconds, pace = 1)')) {
+      source = source.replace(String.raw`assert.match(source,/this\.spawnAcc\+=e\*n\.perSecond\*l\*r\*extraSpawn/);`,
+        String.raw`assert.match(source,/this\.spawnAcc\+=e\*n\.perSecond\*pace\*l\*r\*extraSpawn/);`);
+      source = source.replace(String.raw`assert.match(source,/Co\.STEP\*battleStepBudget\(this\.difficulty\.pace/);`,()=>[
+        'const advanceStart=source.indexOf("advance(seconds, pace = 1) {");',
+        '  const advanceEnd=source.indexOf("\\n}",advanceStart)+2;',
+        '  assert.ok(advanceStart>=0&&advanceEnd>advanceStart);',
+        '  const advance=new Function("Co","return ({"+source.slice(advanceStart,advanceEnd)+"}).advance")({STEP:1/60});',
+        '  for(const pace of [1,2,3,4,5]) {',
+        '    let ticks=0;',
+        '    advance.call({stepAcc:0,tick:()=>ticks++},1/15,pace);',
+        '    assert.equal(ticks,4*pace);',
+        '  }',
+        '  assert.ok(source.includes("W.advance(u.deltaMS/1e3,qc)"));',
+        '  assert.ok(source.includes("battleSpeedOptions(true):hh"));',
+      ].join('\n'));
+    }
     assert.ok(source.includes('["speed","enemySpeed","compact"'),'Lost local speed regression expectations');
     assert.ok(source.includes('source.lastIndexOf("const ",source.indexOf("MN=2.5,Fi=["))'),
       'Difficulty test needs an updated declaration boundary');
@@ -279,6 +373,22 @@ if (existsSync(battleTestsPath)) {
     parse(source);
     writeFileSync(battleTestsPath,source);
     git('add','--',battleTestsPath);
+  }
+}
+
+// The upstream Glast loot test evaluates the real difficulty declarations in
+// a VM. Supply the retained local helpers, rather than bypassing that code.
+const glastLootTest = 'tests/standalone-glast-heim-loot.test.mjs';
+if (existsSync(glastLootTest) && readFileSync(mainBundlePath,'utf8').includes('enemySpeedLimit(a.soloMax,isStandaloneGame())')) {
+  let testSource = readFileSync(glastLootTest,'utf8');
+  if (!testSource.includes('import { battleSpeedOptions, enemySpeedLimit }')) {
+    testSource = replaceSettlementBoundary(testSource,'import vm from "node:vm";',
+      'import vm from "node:vm";\nimport { battleSpeedOptions, enemySpeedLimit } from "../ro-survivors-frontend-2026-12-02/standalone-battle-controls.js";');
+    testSource = replaceSettlementBoundary(testSource,'const scope = vm.createContext({',
+      'const scope = vm.createContext({\n  battleSpeedOptions, enemySpeedLimit, isStandaloneGame: () => true,');
+    parse(testSource);
+    writeFileSync(glastLootTest,testSource);
+    git('add','--',glastLootTest);
   }
 }
 
