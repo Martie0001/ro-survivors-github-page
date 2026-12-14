@@ -461,6 +461,26 @@ if (existsSync(pyramidTest) && readFileSync(mainBundlePath,'utf8').includes('con
   }
 }
 
+// Git's line merge may retain the same test import at two different
+// positions. Remove only identical named imports; conflicting bindings
+// must still fail parsing. Check every shipped test before publication.
+for (const path of git('ls-files','-z','--','tests/').split('\0').filter(p=>p.endsWith('.mjs')&&existsSync(p))) {
+  const source = readFileSync(path,'utf8');
+  const seen = new Set();
+  const merged = source.replace(/^import \{[^\r\n]+\} from ["'][^"'\r\n]+["'];[ \t]*\r?\n/gm,line=>{
+    const key = line.trim();
+    if(seen.has(key))return '';
+    seen.add(key);
+    return line;
+  });
+  parse(merged);
+  if(merged!==source) {
+    writeFileSync(path,merged);
+    git('add','--',path);
+    console.log('Removed identical duplicate test imports: '+path);
+  }
+}
+
 // A declaration merge can retain a call while dropping its import. Restore
 // only named imports that actually existed in one of the two parents, then
 // reject any still-unresolved runtime bindings instead of publishing them.
