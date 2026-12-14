@@ -64,6 +64,21 @@ test("sw.js carries the release.json version, or none without a release",()=>fix
   assert.equal(release(),"1.4.0");
 }));
 
+test("asset migration digests are generated from individual published bytes",()=>fixture(({root})=>{
+  writeFileSync(join(root,"sw.js"),TEMPLATE+"const ASSET_HASHES = JSON.parse(atob('__ASSET_HASHES__'));\n");
+  writeFileSync(join(root,"assets","sample.txt"),"same");
+  const hashes=()=>{
+    const result=spawnSync("python3",[fileURLToPath(new URL("../scripts/precache.py",import.meta.url)),"--root",root],{encoding:"utf8"});
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(Buffer.from(result.stdout.match(/const ASSET_HASHES = JSON.parse\(atob\('([^']+)'\)\)/)[1],"base64"));
+  };
+  const first=hashes();
+  assert.match(first["assets/sample.txt"],/^[0-9a-f]{64}$/);
+  writeFileSync(join(root,"assets","sample.txt"),"diff");
+  assert.notEqual(hashes()["assets/sample.txt"],first["assets/sample.txt"]);
+  assert.equal(hashes()["assets/manifest.json"],first["assets/manifest.json"]);
+}));
+
 test("committed cache versions are rejected so branches stop conflicting on sw.js",()=>fixture(({root,check})=>{
   writeFileSync(join(root,"sw.js"),TEMPLATE.replace("ro-shell-__SHELL__","ro-shell-0123456789ab"));
   const result=check();assert.equal(result.status,1);assert.match(result.stderr,/ro-shell-__SHELL__ exactly once/);

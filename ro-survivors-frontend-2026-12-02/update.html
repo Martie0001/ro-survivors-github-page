@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RO 倖存者｜版本更新</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#151c28;color:#e8eefb;font:16px system-ui,sans-serif}
+main{width:min(480px,calc(100% - 36px));padding:28px;border:1px solid #62728e;border-radius:12px;background:#253246}
+h1{font-size:21px;margin:0 0 16px}p{line-height:1.6;margin:12px 0}progress{width:100%;height:12px;accent-color:#94b5ff}button,a{font:inherit;color:inherit}button{padding:9px 14px;background:#364b6d;border:1px solid #8ba1c7;border-radius:5px;cursor:pointer}a{margin-left:12px}small{color:#bac9df} [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main><h1>RO 倖存者</h1><p id="status" role="status" aria-live="polite">正在確認最新版本…</p><progress id="progress" max="100" aria-label="更新進度"></progress><p><small id="versions">遊戲資源及存檔將保留。</small></p><div id="actions" hidden><button id="retry">重新檢查</button><a href="./">使用目前版本</a></div></main>
+<script>
+(() => {
+  const status = document.getElementById('status'), progress = document.getElementById('progress');
+  const versions = document.getElementById('versions'), actions = document.getElementById('actions');
+  const sw = navigator.serviceWorker;
+  let generation = 0;
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const enter = () => location.replace('./');
+  const info = (worker, checkClients = false) => new Promise(resolve => {
+    if (!worker) return resolve(null);
+    const channel = new MessageChannel();
+    const done = value => { clearTimeout(timer); channel.port1.close(); resolve(value); };
+    const timer = setTimeout(() => done(null), 2500);
+    channel.port1.onmessage = e => done(e.data?.t === 'release' ? e.data : null);
+    try { worker.postMessage({t:'release?', checkClients}, [channel.port2]); } catch { done(null); }
+  });
+  let lastProgress = 0;
+  sw?.addEventListener('message', e => {
+    if (e.data?.t !== 'sw-progress' || !Number.isFinite(e.data.p) || !actions.hidden) return;
+    const value = Math.max(0, Math.min(100, Math.floor(e.data.p * 100)));
+    progress.value = value;
+    status.textContent = '正在下載更新… ' + value + '%';
+    lastProgress = Date.now();
+  });
+  async function check() {
+    const run = ++generation;
+    actions.hidden = true; progress.removeAttribute('value');
+    status.textContent = '正在確認最新版本…';
+    lastProgress = Date.now();
+    if (!sw || navigator.onLine === false) return enter();
+    try {
+      // sw.js is not in the offline shell. Read the deployed version, not the
+      // release.json returned from an older worker's cache.
+      const response = await fetch('./sw.js', {cache:'no-store', signal:AbortSignal.timeout(15000)});
+      if (!response.ok) throw Error('版本資訊無法取得');
+      const source = await response.text();
+      const release = source.match(/^const RELEASE = "([^"]+)";/m)?.[1];
+      const shell = source.match(/^const SHELL = '(ro-shell-[0-9a-f]+)';/m)?.[1];
+      if (!release || !shell) throw Error('伺服器版本資訊尚未就緒');
+      const reg = await sw.getRegistration();
+      if (run !== generation) return;
+      // A fresh visit uses the original game startup/install flow.
+      if (!reg) return enter();
+      const before = await info(sw.controller || reg.active);
+      versions.textContent = '目前：' + (before?.release || '尚未確認') + '　最新：' + release;
+      status.textContent = '正在檢查及準備更新…';
+      let updateFinished = false, updateError;
+      reg.update().then(() => { updateFinished = true; }, error => { updateError = error; updateFinished = true; });
+      let checkedWorker = null, checkedInfo = null, activated = null;
+      const started = Date.now();
+      while (run === generation && Date.now() - started < 300000 && Date.now() - lastProgress < 60000) {
+        if (updateError) throw updateError;
+        // The entry is outside the game, so no session is interrupted in this frame.
+        if (reg.waiting && activated !== reg.waiting) {
+          const waiting = reg.waiting, pending = await info(waiting, true);
+          if (waiting === reg.waiting && pending?.release === release && pending.shell === shell) {
+            if (pending.otherGameClients > 0) {
+              status.textContent = '新版已下載。請先儲存並關閉其他 RO 遊戲分頁，系統將自動切換。';
+              progress.value = 100; lastProgress = Date.now();
+              await delay(1500); continue;
+            }
+            if (pending.otherGameClients === 0) {
+              activated = waiting;
+              status.textContent = '更新下載完成，正在切換版本…'; progress.value = 100;
+              waiting.postMessage('skip-waiting');
+            }
+          }
+        }
+        const worker = sw.controller || reg.active;
+        if (worker && worker !== checkedWorker) {
+          checkedWorker = worker; checkedInfo = await info(worker);
+        }
+        if (updateFinished && worker && !reg.installing && !reg.waiting &&
+            checkedInfo?.release === release &&
+            checkedInfo.shell === shell) {
+          if (run !== generation) return;
+          progress.value = 100; status.textContent = '已確認最新版本 ' + release + '，正在進入遊戲…';
+          return enter();
+        }
+        await delay(350);
+      }
+      throw Error('更新尚未完成或未能確認新版本');
+    } catch (error) {
+      if (run !== generation) return;
+      status.textContent = '更新未完成。可重新檢查，或使用目前已安裝的版本。';
+      versions.textContent = String(error?.message || error) + '。不會清除存檔。';
+      actions.hidden = false;
+    }
+  }
+  document.getElementById('retry').addEventListener('click', check);
+  check();
+})();
+</script>
+</body>
+</html>

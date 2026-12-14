@@ -6,10 +6,13 @@ const FONTS = 'ro-fonts';
 // versión de release.json: la página solo avisa al jugador cuando cambia
 const RELEASE = '__RELEASE__';
 const PRECACHE = JSON.parse(atob('__PRECACHE__'));
+const ASSET_HASHES = JSON.parse(atob('__ASSET_HASHES__'));
 const SCOPE = new URL(self.registration.scope);
 const INDEX = new URL('index.html', SCOPE).href;
 
-const TOTAL = PRECACHE.reduce((n, [, size]) => n + size, 0) || 1;
+// Existing installations only need the new shell before activation; assets
+// remain on demand and can be reused after their bytes are verified.
+let total = 1;
 
 // lo que lleva bajado, a las páginas abiertas (como mucho cada 100 ms): la portada enseña «Actualizando… X%» (pwa.ts)
 let loaded = 0;
@@ -18,7 +21,7 @@ async function report(force) {
   const now = Date.now();
   if (!force && now - lastReport < 100) return;
   lastReport = now;
-  const p = Math.min(1, loaded / TOTAL);
+  const p = Math.min(1, loaded / total);
   for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) c.postMessage({ t: 'sw-progress', p });
 }
 
@@ -27,10 +30,12 @@ async function report(force) {
 async function precache() {
   const cache = await caches.open(SHELL);
   const startupAssets = await caches.open(ASSETS);
+  const entries = self.registration.active ? PRECACHE.filter(([u]) => !u.startsWith('assets/')) : PRECACHE;
+  total = entries.reduce((n, [, size]) => n + size, 0) || 1;
   let next = 0;
   async function download() {
-    while (next < PRECACHE.length) {
-      const [u, size] = PRECACHE[next++];
+    while (next < entries.length) {
+      const [u, size] = entries[next++];
       const target = u.startsWith("assets/") ? startupAssets : cache;
       if (u.startsWith("assets/") && await target.match(u)) { loaded += size; void report(false); continue; }
     // cache: 'reload' para no meter en la caché nueva una copia vieja de la caché HTTP
@@ -58,10 +63,14 @@ self.addEventListener('install', (e) => {
 });
 
 self.addEventListener('activate', (e) => {
-  const keep = [SHELL, ASSETS, FONTS];
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('ro-') && !keep.includes(k)).map((k) => caches.delete(k))))
+      .then((keys) => {
+        // Keep at most one preceding asset cache for verified migration.
+        const previous = keys.filter(k => k.startsWith('ro-assets-') && k !== ASSETS).at(-1);
+        const keep = [SHELL, ASSETS, FONTS, previous];
+        return Promise.all(keys.filter(k => k.startsWith('ro-') && !keep.includes(k)).map(k => caches.delete(k)));
+      })
       .then(() => self.clients.claim()),
   );
 });
@@ -78,7 +87,7 @@ async function warm(gen, urls) {
   for (const u of urls) {
     if (gen !== warmGen) return;
     try {
-      if (await cached(cache, u, { ignoreVary: true })) continue;
+      if (await cached(cache, u, { ignoreVary: true }) || await reuseAsset(new Request(u), cache)) continue;
       const net = new URL(u);
       net.searchParams.set('v', ASSETS);
       const res = await fetch(net.href, { signal: abort.signal, priority: 'low' });
@@ -93,7 +102,17 @@ async function warm(gen, urls) {
 self.addEventListener('message', (e) => {
   const d = e.data;
   if (d === 'skip-waiting') self.skipWaiting();
-  else if (d && d.t === 'release?') e.ports[0]?.postMessage({ t: 'release', release: RELEASE });
+  else if (d && d.t === 'release?') {
+    const reply = { t: 'release', release: RELEASE, shell: SHELL };
+    if (!d.checkClients) e.ports[0]?.postMessage(reply);
+    else e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clients => {
+      const otherGameClients = clients.filter(client => {
+        const url = new URL(client.url);
+        return url.origin === SCOPE.origin && (url.pathname === SCOPE.pathname || url.pathname === SCOPE.pathname + 'index.html');
+      }).length;
+      e.ports[0]?.postMessage({ ...reply, otherGameClients });
+    }));
+  }
   else if (d && (d.t === 'warm' || d.t === 'warm-stop')) {
     warmGen++;
     warmAbort?.abort();
@@ -112,9 +131,27 @@ const openCache = (name) => caches.open(name).catch(() => null);
 const cached = (cache, req, opts) => (cache ? cache.match(req, opts).catch(() => undefined) : undefined);
 const store = (cache, req, res) => void cache?.put(req, res).catch(() => {});
 
+// Never reuse a previous asset merely because its filename matches.
+// Compare its actual bytes with the published digest before migration.
+async function reuseAsset(req, target) {
+  try {
+    const name = decodeURIComponent(new URL(req.url).pathname.slice(SCOPE.pathname.length));
+    const expected = Object.hasOwn(ASSET_HASHES, name) && ASSET_HASHES[name];
+    if (!expected || !target) return;
+    const previous = (await caches.keys()).filter(k => k.startsWith('ro-assets-') && k !== ASSETS).at(-1);
+    if (!previous) return;
+    const hit = await cached(await openCache(previous), req, {ignoreVary: true, ignoreSearch: true});
+    if (!hit || !hit.ok) return;
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await hit.clone().arrayBuffer())), b => b.toString(16).padStart(2, '0')).join('');
+    if (hash !== expected) return;
+    await target.put(req, hit.clone()).catch(() => {});
+    return hit;
+  } catch {}
+}
+
 async function cacheFirst(req, cacheName, version) {
   const cache = await openCache(cacheName);
-  const hit = await cached(cache, req, { ignoreVary: true });
+  const hit = await cached(cache, req, { ignoreVary: true }) || (cacheName === ASSETS && await reuseAsset(req, cache));
   if (hit) return hit;
   let net = req;
   if (version) {
@@ -164,6 +201,11 @@ self.addEventListener('fetch', (e) => {
   }
   if (url.origin !== SCOPE.origin || !url.pathname.startsWith(SCOPE.pathname)) return;
 
+  // The recovery entry and worker metadata must never use the old shell.
+  if (url.pathname === SCOPE.pathname + 'update.html' || url.pathname === SCOPE.pathname + 'sw.js') {
+    e.respondWith(fetch(req, {cache: 'no-store'}));
+    return;
+  }
   // solo la portada es el juego; otras páginas (legal.html) van a la red como cualquier web
   if (req.mode === 'navigate' && (url.pathname === SCOPE.pathname || url.pathname === SCOPE.pathname + 'index.html')) {
     e.respondWith(caches.match(INDEX, { cacheName: SHELL, ignoreVary: true }).catch(() => undefined).then((r) => r || fetch(req)));

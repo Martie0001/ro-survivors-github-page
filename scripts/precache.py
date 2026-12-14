@@ -19,6 +19,7 @@ import sys
 SHELL_TOKEN = "ro-shell-__SHELL__"
 ASSETS_TOKEN = "ro-assets-__ASSETS__"
 PRECACHE_TOKEN = "atob('__PRECACHE__')"
+ASSET_HASHES_TOKEN = "atob('__ASSET_HASHES__')"
 RELEASE_TOKEN = "'__RELEASE__'"
 TOKENS = (SHELL_TOKEN, ASSETS_TOKEN, PRECACHE_TOKEN, RELEASE_TOKEN)
 
@@ -89,16 +90,26 @@ def startup_paths(root):
             add(json.loads(path.read_text(encoding="utf-8"))["image"], path.parent)
     return sorted(names)
 
-def asset_identity(folder):
-    """Version cache-first resources by their bytes, even with unchanged URLs."""
-    digest = hashlib.sha256()
-    for path in sorted(path for path in Path(folder).rglob("*") if path.is_file() and not path.name.startswith(".")):
-        digest.update(path.relative_to(folder).as_posix().encode())
+def asset_metadata(folder):
+    """Global identity plus individual hashes for safe reuse across releases."""
+    digest, hashes = hashlib.sha256(), {}
+    folder = Path(folder)
+    for path in sorted(path for path in folder.rglob("*") if path.is_file() and not path.name.startswith(".")):
+        name = path.relative_to(folder).as_posix()
+        digest.update(name.encode())
         digest.update(b"\0")
+        individual = hashlib.sha256()
         with path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
-    return digest.hexdigest()[:12]
+                individual.update(chunk)
+        hashes["assets/" + name] = individual.hexdigest()
+    return digest.hexdigest()[:12], hashes
+
+
+def asset_identity(folder):
+    """Version cache-first resources by their bytes, even with unchanged URLs."""
+    return asset_metadata(folder)[0]
 
 
 def release_version(root):
@@ -114,7 +125,8 @@ def release_version(root):
 
 
 def check_template(source):
-    for token in TOKENS:
+    tokens = TOKENS + (ASSET_HASHES_TOKEN,) if "const ASSET_HASHES =" in source else TOKENS
+    for token in tokens:
         if source.count(token) != 1:
             raise TemplateError(
                 f"sw.js must contain {token} exactly once. Its cache versions are filled in when the game is "
@@ -129,10 +141,13 @@ def render(root):
     entries, shell = shell_manifest(root)
     entries.extend([name, (root / name).stat().st_size] for name in startup_paths(root))
     payload = base64.b64encode(json.dumps(entries, separators=(",", ":")).encode()).decode()
+    assets, hashes = asset_metadata(root / "assets")
+    asset_payload = base64.b64encode(json.dumps(hashes, separators=(",", ":")).encode()).decode()
     return (source
             .replace(SHELL_TOKEN, "ro-shell-" + shell)
-            .replace(ASSETS_TOKEN, "ro-assets-" + asset_identity(root / "assets"))
+            .replace(ASSETS_TOKEN, "ro-assets-" + assets)
             .replace(PRECACHE_TOKEN, "atob('" + payload + "')")
+            .replace(ASSET_HASHES_TOKEN, "atob('" + asset_payload + "')")
             .replace(RELEASE_TOKEN, json.dumps(release_version(root))))
 
 
