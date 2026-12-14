@@ -674,6 +674,55 @@ if(existsSync(precachePath)){
   }
 }
 
+// The local browser harness adds a large scenario dispatch before the normal
+// tests. An upstream insertion at that same boundary must not replace it.
+const browserHarness = 'tests/standalone-browser.mjs';
+if (existsSync(browserHarness)) {
+  const local = git('show', ours + ':' + browserHarness);
+  const current = readFileSync(browserHarness, 'utf8');
+  if (local.includes('--story-flow-only') && !current.includes('--story-flow-only')) {
+    const base = git('show', ancestor + ':' + browserHarness);
+    const incoming = git('show', upstream + ':' + browserHarness);
+    const between = (start, end) => {
+      assert.equal(incoming.split(start).length, 2, 'Missing or ambiguous upstream browser start');
+      const from = incoming.indexOf(start);
+      const to = incoming.indexOf(end, from + start.length);
+      assert.ok(to > from, 'Missing upstream browser end');
+      return incoming.slice(from, to);
+    };
+    const packing = '  if (process.env.RO_PACKING_BASELINE) {';
+    const migration = '  report.migration = await page.evaluate(() => {';
+    const gear = between('  report.gearDrops = await verifyGearDrops(page);', packing);
+    const speed = between('  report.attackSpeedGS = await page.evaluate(() => {', migration);
+    const pairs = [
+      ['import { verifyCardScores, verifyMonsterCards } from "./monster-cards-browser.mjs";',
+       'import { verifyCardScores, verifyMonsterCards } from "./monster-cards-browser.mjs";\nimport { verifyGearDrops } from "./gear-drops-browser.mjs";'],
+      ['gearDrops:qi,translate:d', 'gearDrops:qi,gearRate:ry,dropEnemyGear:Is.prototype.dropEnemyGear,translate:d'],
+      [' cardScore:Wl,gearScore:hl,jewelScore:nI,equippedStats:K5,',
+       ' cardScore:Wl,gearScore:hl,jewelScore:nI,equippedStats:K5,\n bonusScore:gg,affixBonuses:Vv,removeCard:Xu,'],
+      ['  const gearRoll="ge()<ry(gear.id,gear.rate,f)*i";\n  assert.equal(main.split(gearRoll).length-1,1);',
+       '  const bossRoll = "ge() < bossChance", mobRoll = "ge() < ry(id, rate, false)", gearPick = "bP(ge(), weights)";\n  for (const roll of [bossRoll, mobRoll, gearPick]) assert.equal(main.split(roll).length-1,1);'],
+      ['    .replace(gearRoll,"(window.__roGearDropRoll??ge())<ry(gear.id,gear.rate,f)*i")',
+       '    .replace(bossRoll, "(window.__roGearDropRoll ?? ge()) < bossChance")\n    .replace(mobRoll, "(window.__roGearDropRoll ?? ge()) < ry(id, rate, false)")\n    .replace(gearPick, "bP(window.__roGearPick ?? ge(), weights)")'],
+      [packing, gear + packing],
+      [migration, speed + migration]
+    ];
+    // Check that these edits account for ALL incoming changes, not just a
+    // subset. Unknown overlapping changes still require reconciliation.
+    let expected = base;
+    let merged = local;
+    for (const [oldText, newText] of pairs) {
+      expected = replaceSettlementBoundary(expected, oldText, newText);
+      merged = replaceSettlementBoundary(merged, oldText, newText);
+    }
+    assert.equal(expected, incoming, 'Unreconciled upstream browser harness changes');
+    parse(merged);
+    writeFileSync(browserHarness, merged);
+    git('add', '--', browserHarness);
+    console.log('Preserved local browser scenarios and upstream gear/attack-speed tests.');
+  }
+}
+
 // A failed service worker install must fail the browser test within a
 // bounded time rather than hang indefinitely on navigator.serviceWorker.ready.
 const offlineBrowserPath='tests/standalone-browser.mjs';
