@@ -419,6 +419,48 @@ if(initialSettlementConflict) {
   console.log('Reconciled browser harness, original achievement fixtures, and legacy prize regression coverage.');
 }
 
+// The new save-code/history UI and the local detailed save preview edited
+// the same loop. Keep the local complete preview body and upstream's new
+// restore confirmation, history, and code controls around it.
+if (existsSync(transferPath)) {
+  let source = readFileSync(transferPath,'utf8');
+  const local = git('show',ours+':'+transferPath);
+  const startMarker = '    const sorted = [...characters].sort((left, right) => left.slot - right.slot);';
+  const endMarker = '    const note = document.createElement("p");';
+  const range = text => {
+    const from = text.indexOf(startMarker);
+    const to = text.indexOf(endMarker,from);
+    assert.ok(from>=0 && to>from,'Missing save preview boundaries');
+    return text.slice(from,to);
+  };
+  if (local.includes('const inventory = stats.inventory;') &&
+      source.includes('function preview(save, exporting, restoring = false)') &&
+      source.includes('const stats = describeStandaloneSave(save.data);') &&
+      source.includes('const inventory = account?.inventory ?? sorted.flatMap')) {
+    source = replaceSettlementBoundary(source,range(source),range(local));
+    parse(source);
+    writeFileSync(transferPath,source);
+    git('add','--',transferPath);
+  }
+}
+
+// This scheduling fixture executes the actual packed spawn method in a VM.
+const pyramidTest = 'tests/standalone-pyramid.test.mjs';
+if (existsSync(pyramidTest) && readFileSync(mainBundlePath,'utf8').includes('const extraSpawn=extraEnemySpawnFactor(')) {
+  let source = readFileSync(pyramidTest,'utf8');
+  if (!source.includes('extraEnemySpawnFactor, isStandaloneGame:')) {
+    if (!source.includes('import { extraEnemySpawnFactor }')) {
+      source = replaceSettlementBoundary(source,'import vm from "node:vm";',
+        'import vm from "node:vm";\nimport { extraEnemySpawnFactor } from "../ro-survivors-frontend-2026-12-02/standalone-battle-controls.js";');
+    }
+    source = replaceSettlementBoundary(source,'  const context = {',
+      '  const context = {\n    extraEnemySpawnFactor, isStandaloneGame: () => true,');
+    parse(source);
+    writeFileSync(pyramidTest,source);
+    git('add','--',pyramidTest);
+  }
+}
+
 // A declaration merge can retain a call while dropping its import. Restore
 // only named imports that actually existed in one of the two parents, then
 // reject any still-unresolved runtime bindings instead of publishing them.
@@ -429,7 +471,7 @@ const modifiedTests = revision => git('diff','--no-renames','--name-only','-z','
   ancestor,revision,'--','tests/').split('\0').filter(path=>path.endsWith('.test.mjs'));
 const upstreamTests = new Set(modifiedTests(upstream));
 const sharedTests = modifiedTests(ours).filter(path=>upstreamTests.has(path));
-for (const path of [...modified(ours).filter(path=>upstreamPaths.has(path)),...sharedTests]) {
+for (const path of new Set([...modified(ours).filter(path=>upstreamPaths.has(path)),...sharedTests,...(existsSync(transferPath)?[transferPath]:[])])) {
   const parents = [git('show',ours+':'+path),git('show',upstream+':'+path)];
   const known = new Set(parents.flatMap(source=>[...unresolved(source)]));
   let merged = readFileSync(path,'utf8');
