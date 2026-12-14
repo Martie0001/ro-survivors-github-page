@@ -569,13 +569,102 @@ if(existsSync(precachePath)){
     .replace('(root / "sw.js").read_text()','(root / "sw.js").read_text(encoding="utf-8")');
   if(fixed!==source){writeFileSync(precachePath,fixed);git('add','--',precachePath);}
 }
+// Keep the manifest-driven bootstrap resources available even when the
+// first page loaded before the service worker took control. Cache the
+// essential set, not all stage maps or music.
+if(existsSync(precachePath)){
+  let source=readFileSync(precachePath,'utf8').replace(/\r\n/g,'\n');
+  if(!source.includes('def startup_paths(root):')){
+    const helper=[
+      'def startup_paths(root):',
+      '    """Resources loaded by the game startup manifest, before entering a map."""',
+      '    root = Path(root)',
+      '    assets = root / "assets"',
+      '    manifest_path = assets / "manifest.json"',
+      '    if not manifest_path.is_file():',
+      '        return []',
+      '    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))',
+      '    names = {"assets/manifest.json"}',
+      '    if not isinstance(manifest, dict):',
+      '        return sorted(names)',
+      '    def add(name, parent=assets):',
+      '        path = parent / name',
+      '        if Path(name).is_absolute() or ".." in Path(name).parts or not path.is_file():',
+      '            raise TemplateError(f"Missing or invalid startup asset: {name}")',
+      '        names.add(path.relative_to(root).as_posix())',
+      '        return path',
+      '    for key in ("icons", "str", "fxTextures"):',
+      '        for name in manifest.get(key, {}).values():',
+      '            add(name)',
+      '    for item in manifest.get("items", {}).values():',
+      '        add(item["icon"])',
+      '    parade = {"poring", "goblin", "goblin_2", "goblin_3", "goblin_4", "goblin_5",',
+      '              "goblin_archer", "steam_goblin", "kobold", "kobold_2", "kobold_3",',
+      '              "kobold_archer", "petite", "petite_sky", "argos", "argiope",',
+      '              "goblin_king", "goblin_leader", "kobold_leader"}',
+      '    for ident, name in manifest.get("sprites", {}).items():',
+      '        path = add(name)',
+      '        if ident.startswith(("ui_", "npc_", "chest_")) or ident in parade:',
+      '            add(json.loads(path.read_text(encoding="utf-8"))["image"], path.parent)',
+      '    return sorted(names)',
+      '',
+      ''
+    ].join('\n');
+    source=replaceSettlementBoundary(source,'def asset_identity(folder):',helper+'def asset_identity(folder):');
+    source=replaceSettlementBoundary(source,'    entries, shell = shell_manifest(root)\n    payload =',
+      '    entries, shell = shell_manifest(root)\n    entries.extend([name, (root / name).stat().st_size] for name in startup_paths(root))\n    payload =');
+    source=source.replace('sys.stdout.write(render(args.root))','sys.stdout.buffer.write(render(args.root).encode("utf-8"))');
+    writeFileSync(precachePath,source);git('add','--',precachePath);
+  }
+  const swPath='ro-survivors-frontend-2026-12-02/sw.js';
+  let sw=readFileSync(swPath,'utf8').replace(/\r\n/g,'\n');
+  if(!sw.includes('const startupAssets = await caches.open(ASSETS);')){
+    sw=replaceSettlementBoundary(sw,'  const cache = await caches.open(SHELL);\n  await Promise.all(PRECACHE.map(async ([u]) => {',
+      '  const cache = await caches.open(SHELL);\n  const startupAssets = await caches.open(ASSETS);\n  let next = 0;\n  async function download() {\n    while (next < PRECACHE.length) {\n      const [u, size] = PRECACHE[next++];\n      const target = u.startsWith("assets/") ? startupAssets : cache;\n      if (u.startsWith("assets/") && await target.match(u)) { loaded += size; void report(false); continue; }');
+    sw=replaceSettlementBoundary(sw,'    await cache.put(u, res);\n  }));\n  await report(true);',
+      '      await target.put(u, res);\n    }\n  }\n  await Promise.all(Array.from({ length: 12 }, () => download()));\n  await report(true);');
+    // The startup manifest is fetched with a build query parameter.
+    sw=replaceSettlementBoundary(sw,'    const hit = await cached(cache, req, { ignoreVary: true });\n    if (hit) return hit;\n    throw err;',
+      '    const hit = await cached(cache, req, { ignoreVary: true, ignoreSearch: true });\n    if (hit) return hit;\n    throw err;');
+    parse(sw);writeFileSync(swPath,sw);git('add','--',swPath);
+  }
+  let main=readFileSync(mainBundlePath,'utf8');
+  if(main.includes('async function Rb(a=!1){if(!("serviceWorker"in navigator)||!navigator.serviceWorker.controller)return!1;')){
+    main=replaceSettlementBoundary(main,'async function Rb(a=!1){if(!("serviceWorker"in navigator)||!navigator.serviceWorker.controller)return!1;',
+      'async function Rb(a=!1){if(navigator.onLine===false||!("serviceWorker"in navigator)||!navigator.serviceWorker.controller)return!1;');
+    parse(main);writeFileSync(mainBundlePath,main);git('add','--',mainBundlePath);
+  }
+  const deploymentTest='tests/deployment-check.test.mjs';
+  let unit=readFileSync(deploymentTest,'utf8').replace(/\r\n/g,'\n');
+  if(!unit.includes('startup assets are included without precaching entire maps')){
+    unit=replaceSettlementBoundary(unit,'["package.json",17],["standalone-new.js",9],["style.css",16],',
+      '["package.json",17],["standalone-new.js",9],["style.css",16],["assets/manifest.json",2],');
+    unit+=[
+      '',
+      'test("startup assets are included without precaching entire maps",()=>fixture(({root})=>{',
+      '  mkdirSync(join(root,"assets","sprites"));mkdirSync(join(root,"assets","icons"));mkdirSync(join(root,"assets","maps"));',
+      '  writeFileSync(join(root,"assets","icons","item.png"),"icon");',
+      '  writeFileSync(join(root,"assets","sprites","ui_demo.json"),JSON.stringify({image:"ui_demo.png"}));',
+      '  writeFileSync(join(root,"assets","sprites","ui_demo.png"),"image");',
+      '  writeFileSync(join(root,"assets","maps","optional.bin"),"map");',
+      '  writeFileSync(join(root,"assets","manifest.json"),JSON.stringify({icons:{item:"icons/item.png"},sprites:{ui_demo:"sprites/ui_demo.json"},maps:{later:"maps/optional.bin"}}));',
+      '  const files=render(root).precache.map(([name])=>name);',
+      '  for(const name of ["assets/manifest.json","assets/icons/item.png","assets/sprites/ui_demo.json","assets/sprites/ui_demo.png"]) assert.ok(files.includes(name),name);',
+      '  assert.ok(!files.includes("assets/maps/optional.bin"));',
+      '}));',
+      ''
+    ].join('\n');
+    parse(unit);writeFileSync(deploymentTest,unit);git('add','--',deploymentTest);
+  }
+}
+
 // A failed service worker install must fail the browser test within a
 // bounded time rather than hang indefinitely on navigator.serviceWorker.ready.
 const offlineBrowserPath='tests/standalone-browser.mjs';
 if(existsSync(offlineBrowserPath)){
   let source=readFileSync(offlineBrowserPath,'utf8').replace(/\r\n/g,'\n');
   const old='  report.cache=await offline.evaluate(async()=>{\n    await navigator.serviceWorker.ready;';
-  if(source.includes(old)){
+  if(source.includes(old)&&!source.includes('await offline.waitForFunction(()=>!!navigator.serviceWorker.controller,undefined,{timeout:120000});')){
     source=replaceSettlementBoundary(source,old,
       '  await offline.waitForFunction(()=>!!navigator.serviceWorker.controller,undefined,{timeout:120000});\n  report.cache=await offline.evaluate(async()=>{\n    await navigator.serviceWorker.ready;');
     source=replaceSettlementBoundary(source,'  // Registration can become ready before clients.claim() controls this first tab.\n  await offline.waitForFunction(()=>!!navigator.serviceWorker.controller);\n','');
