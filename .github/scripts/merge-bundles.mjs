@@ -560,6 +560,29 @@ if (existsSync(contentPath) &&
   }
 }
 
+// Python's platform default encoding is not necessarily UTF-8 on Windows.
+// The shipped SW template and release metadata are explicitly UTF-8.
+const precachePath='scripts/precache.py';
+if(existsSync(precachePath)){
+  const source=readFileSync(precachePath,'utf8');
+  const fixed=source.replace('json.loads(path.read_text())','json.loads(path.read_text(encoding="utf-8"))')
+    .replace('(root / "sw.js").read_text()','(root / "sw.js").read_text(encoding="utf-8")');
+  if(fixed!==source){writeFileSync(precachePath,fixed);git('add','--',precachePath);}
+}
+// A failed service worker install must fail the browser test within a
+// bounded time rather than hang indefinitely on navigator.serviceWorker.ready.
+const offlineBrowserPath='tests/standalone-browser.mjs';
+if(existsSync(offlineBrowserPath)){
+  let source=readFileSync(offlineBrowserPath,'utf8').replace(/\r\n/g,'\n');
+  const old='  report.cache=await offline.evaluate(async()=>{\n    await navigator.serviceWorker.ready;';
+  if(source.includes(old)){
+    source=replaceSettlementBoundary(source,old,
+      '  await offline.waitForFunction(()=>!!navigator.serviceWorker.controller,undefined,{timeout:120000});\n  report.cache=await offline.evaluate(async()=>{\n    await navigator.serviceWorker.ready;');
+    source=replaceSettlementBoundary(source,'  // Registration can become ready before clients.claim() controls this first tab.\n  await offline.waitForFunction(()=>!!navigator.serviceWorker.controller);\n','');
+    writeFileSync(offlineBrowserPath,source);git('add','--',offlineBrowserPath);
+  }
+}
+
 // Git's line merge may retain the same test import at two different
 // positions. Remove only identical named imports; conflicting bindings
 // must still fail parsing. Check every shipped test before publication.
