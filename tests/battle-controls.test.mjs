@@ -11,6 +11,9 @@ import { nextBattleSpeed, resolveBattleAutoChoice, canSimplifyBattleDrop, battle
 test("party speed and skip controls stay absent before coop initialization while auto choices remain available",()=>{
   assert.deepEqual(battleControlKeys({standaloneParty:{}}),["autoPick","autoChest","autoDeity"]);
   assert.deepEqual(battleControlKeys({}),["speed","enemySpeed","compact","autoPick","autoChest","autoDeity"]);
+  // A world boss run keeps its fixed speed: no speed button (practice keeps it).
+  assert.deepEqual(battleControlKeys({script:{worldRun:true}}),["autoPick","autoChest","autoDeity"]);
+  assert.deepEqual(battleControlKeys({script:{}}),["speed","enemySpeed","compact","autoPick","autoChest","autoDeity"]);
 });
 
 test("auto chest keeps replacement-only choices manual, even with a deity missing", () => {
@@ -115,7 +118,17 @@ test("extended speed is limited to the local solo mode; original spawning and lo
   assert.equal(local.DT({...local.An,speed:5}),1.3);
   assert.equal(local.DT({...local.An,speed:1.75}),1.3);
   assert.equal(local.DT(local.An),1);
-  assert.match(source,/this\.spawnAcc\+=e\*n\.perSecond\*l\*r\*extraSpawn/);
+  assert.match(source,/this\.spawnAcc\+=e\*n\.perSecond\*pace\*l\*r\*extraSpawn/);
   assert.match(source,/this\.difficulty\.speed\*\(p\.slowUntil/);
-  assert.match(source,/Co\.STEP\*battleStepBudget\(this\.difficulty\.pace/);
+  const advanceStart=source.indexOf("advance(seconds, pace = 1) {");
+  const advanceEnd=source.indexOf("\n}",advanceStart)+2;
+  assert.ok(advanceStart>=0&&advanceEnd>advanceStart);
+  const advance=new Function("Co","return ({"+source.slice(advanceStart,advanceEnd)+"}).advance")({STEP:1/60});
+  for(const pace of [1,2,3,4,5]) {
+    let ticks=0;
+    advance.call({stepAcc:0,tick:()=>ticks++},1/15,pace);
+    assert.equal(ticks,4*pace);
+  }
+  assert.ok(source.includes("W.advance(u.deltaMS/1e3,qc)"));
+  assert.ok(source.includes("battleSpeedOptions(true):hh"));
 });

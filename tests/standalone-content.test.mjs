@@ -327,7 +327,7 @@ function fixture(overrides = {}, initial = {}) {
   const gearDefinitions = Object.fromEntries(STANDALONE_GEAR_IDS.map((id) => [id,
     { id, slot: "armor", bonuses: [bonus] }]));
   gearDefinitions[1913] = { id: 1913, slot: "weapon", wtype: "악기", gender: "m", bonuses: [bonus] };
-  gearDefinitions[1801] = { id: 1801, slot: "weapon", jobs: ["taekwon"], bonuses: [bonus] };
+  gearDefinitions[1801] = { id: 1801, slot: "weapon", jobs: ["taekwon","star_gladiator"], wtype: "knuckle", starter: true, bonuses: [] };
   const cardDefinitions = Object.fromEntries(STANDALONE_CARD_IDS.map((id) => [id, { id, bonuses: [bonus] }]));
   const adapters = {
     isStandalone: () => standalone,
@@ -351,13 +351,13 @@ function fixture(overrides = {}, initial = {}) {
 const fails = (fn, code) => assert.throws(fn, (error) => error.code === code);
 
 test("only the reviewed gear and five cards are offered, without pet or dye claim APIs", () => {
-  assert.equal(STANDALONE_GEAR_IDS.length, 77);
-  assert.equal(new Set(STANDALONE_GEAR_IDS).size, 77);
+  assert.equal(STANDALONE_GEAR_IDS.length, 76);
+  assert.equal(new Set(STANDALONE_GEAR_IDS).size, 76);
   for (const id of [1118,1209,1213,1352,1409,1461,1506,2227,2506,2623,2625,5167,13435]) assert.ok(STANDALONE_GEAR_IDS.includes(id));
   for (const id of [2626,2715,1166,2986]) assert.ok(!STANDALONE_GEAR_IDS.includes(id));
   assert.deepEqual(STANDALONE_CARD_IDS, [4003, 4007, 4085, 4143, 4144]);
   const f = fixture();
-  fails(() => f.store.buyGear("hero", 1801), "unavailable");
+  fails(() => f.store.buyGear("hero", 1801), "invalid");
   for (const id of [1413, 1530, 2357, 2410, 2629, 2630, 7619, 7620, 1101, "5038", NaN]) {
     fails(() => f.store.buyGear("hero", id), "invalid");
   }
@@ -370,15 +370,18 @@ test("only the reviewed gear and five cards are offered, without pet or dye clai
   assert.equal(f.commits(), 0);
 });
 
-test("only the native Taekwon Waghnak definition may omit its weapon type", () => {
+test("native starter Waghnak is not a paid shop item, including for kick classes", () => {
   const f = fixture();
-  assert.ok(!f.store.catalog("hero").gear.some(row => row.id === 1801));
-  f.setCharacter({ ...f.hero, job: "taekwon" });
-  assert.ok(f.store.catalog("hero").gear.some(row => row.id === 1801));
-  assert.equal(f.store.buyGear("hero", 1801).item.itemId, 1801);
-  f.adapters.gearDefinitions[1801] = { id: 1801, slot: "weapon", jobs: ["monk"], bonuses: [bonus] };
-  fails(() => f.store.buyGear("hero", 1801), "unavailable");
-  assert.equal(f.commits(), 1);
+  const before = structuredClone(f.read());
+  for (const job of ["swordsman","taekwon","star_gladiator"]) {
+    f.setCharacter({ ...f.hero, job });
+    assert.ok(!f.store.catalog("hero").gear.some(row => row.id === 1801));
+    fails(() => f.store.buyGear("hero", 1801), "invalid");
+  }
+  assert.equal(f.commits(), 0);
+  assert.deepEqual(f.read(), before);
+  assert.ok(f.store.catalog("hero").gear.some(row => row.id === 1805));
+  assert.equal(f.store.buyGear("hero", 1805).item.itemId, 1805);
 });
 
 test("gear purchase makes one immutable fresh commit at 5x sale price, with no equip change", () => {

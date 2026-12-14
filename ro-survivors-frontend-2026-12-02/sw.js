@@ -26,7 +26,13 @@ async function report(force) {
 // (como addAll) y se queda la versión de antes
 async function precache() {
   const cache = await caches.open(SHELL);
-  await Promise.all(PRECACHE.map(async ([u]) => {
+  const startupAssets = await caches.open(ASSETS);
+  let next = 0;
+  async function download() {
+    while (next < PRECACHE.length) {
+      const [u, size] = PRECACHE[next++];
+      const target = u.startsWith("assets/") ? startupAssets : cache;
+      if (u.startsWith("assets/") && await target.match(u)) { loaded += size; void report(false); continue; }
     // cache: 'reload' para no meter en la caché nueva una copia vieja de la caché HTTP
     const res = await fetch(new Request(u, { cache: 'reload' }));
     if (!res.ok) throw new Error(u + ': ' + res.status);
@@ -40,8 +46,10 @@ async function precache() {
         void report(false);
       }
     }
-    await cache.put(u, res);
-  }));
+      await target.put(u, res);
+    }
+  }
+  await Promise.all(Array.from({ length: 12 }, () => download()));
   await report(true);
 }
 
@@ -128,7 +136,7 @@ async function networkFirst(req, cacheName) {
     if (res.ok && res.status === 200) store(cache, req, res.clone());
     return res;
   } catch (err) {
-    const hit = await cached(cache, req, { ignoreVary: true });
+    const hit = await cached(cache, req, { ignoreVary: true, ignoreSearch: true });
     if (hit) return hit;
     throw err;
   }

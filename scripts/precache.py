@@ -57,6 +57,38 @@ def shell_manifest(root):
     return entries, digest.hexdigest()[:12]
 
 
+def startup_paths(root):
+    """Resources loaded by the game startup manifest, before entering a map."""
+    root = Path(root)
+    assets = root / "assets"
+    manifest_path = assets / "manifest.json"
+    if not manifest_path.is_file():
+        return []
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    names = {"assets/manifest.json"}
+    if not isinstance(manifest, dict):
+        return sorted(names)
+    def add(name, parent=assets):
+        path = parent / name
+        if Path(name).is_absolute() or ".." in Path(name).parts or not path.is_file():
+            raise TemplateError(f"Missing or invalid startup asset: {name}")
+        names.add(path.relative_to(root).as_posix())
+        return path
+    for key in ("icons", "str", "fxTextures"):
+        for name in manifest.get(key, {}).values():
+            add(name)
+    for item in manifest.get("items", {}).values():
+        add(item["icon"])
+    parade = {"poring", "goblin", "goblin_2", "goblin_3", "goblin_4", "goblin_5",
+              "goblin_archer", "steam_goblin", "kobold", "kobold_2", "kobold_3",
+              "kobold_archer", "petite", "petite_sky", "argos", "argiope",
+              "goblin_king", "goblin_leader", "kobold_leader"}
+    for ident, name in manifest.get("sprites", {}).items():
+        path = add(name)
+        if ident.startswith(("ui_", "npc_", "chest_")) or ident in parade:
+            add(json.loads(path.read_text(encoding="utf-8"))["image"], path.parent)
+    return sorted(names)
+
 def asset_identity(folder):
     """Version cache-first resources by their bytes, even with unchanged URLs."""
     digest = hashlib.sha256()
@@ -75,7 +107,7 @@ def release_version(root):
     if not path.is_file():
         return ""
     try:
-        version = json.loads(path.read_text()).get("version")
+        version = json.loads(path.read_text(encoding="utf-8")).get("version")
     except (ValueError, AttributeError) as error:
         raise TemplateError(f"release.json is not a valid release: {error}") from error
     return version.strip() if isinstance(version, str) else ""
@@ -92,9 +124,10 @@ def check_template(source):
 def render(root):
     """Return root/sw.js with its shell manifest, shell identity, asset revision and release version filled in."""
     root = Path(root)
-    source = (root / "sw.js").read_text()
+    source = (root / "sw.js").read_text(encoding="utf-8")
     check_template(source)
     entries, shell = shell_manifest(root)
+    entries.extend([name, (root / name).stat().st_size] for name in startup_paths(root))
     payload = base64.b64encode(json.dumps(entries, separators=(",", ":")).encode()).decode()
     return (source
             .replace(SHELL_TOKEN, "ro-shell-" + shell)
@@ -122,7 +155,7 @@ def main():
     parser.add_argument("--root", type=Path, required=True, help="game folder that holds sw.js")
     args = parser.parse_args()
     try:
-        sys.stdout.write(render(args.root))
+        sys.stdout.buffer.write(render(args.root).encode("utf-8"))
     except (TemplateError, OSError) as error:
         print(f"Cannot generate sw.js: {error}", file=sys.stderr)
         return 1

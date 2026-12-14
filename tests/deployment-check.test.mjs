@@ -39,7 +39,7 @@ test("sw.js is filled in with every shell file and its byte size, but not status
   writeFileSync(join(root,"standalone-new.js"),"export{};");writeFileSync(join(root,"legal.html"),"legal");
   assert.deepEqual(render(root).precache,[
     ["app-manifest.json",2],["build/chunk.js",9],["dependency.js",21],["index.html",85],["main.js",25],
-    ["package.json",17],["standalone-new.js",9],["style.css",16],
+    ["package.json",17],["standalone-new.js",9],["style.css",16],["assets/manifest.json",2],
   ]);
 }));
 
@@ -95,4 +95,16 @@ test("syntax errors are caught even when the cache manifest is up to date",()=>f
 
 test("root-relative resources are rejected to preserve fork Pages subpaths",()=>fixture(({root,check})=>{
   writeFileSync(join(root,"index.html"),'<script src="/main.js"></script>');const result=check();assert.equal(result.status,1);assert.match(result.stderr,/not portable/);
+}));
+
+test("startup assets are included without precaching entire maps",()=>fixture(({root})=>{
+  mkdirSync(join(root,"assets","sprites"));mkdirSync(join(root,"assets","icons"));mkdirSync(join(root,"assets","maps"));
+  writeFileSync(join(root,"assets","icons","item.png"),"icon");
+  writeFileSync(join(root,"assets","sprites","ui_demo.json"),JSON.stringify({image:"ui_demo.png"}));
+  writeFileSync(join(root,"assets","sprites","ui_demo.png"),"image");
+  writeFileSync(join(root,"assets","maps","optional.bin"),"map");
+  writeFileSync(join(root,"assets","manifest.json"),JSON.stringify({icons:{item:"icons/item.png"},sprites:{ui_demo:"sprites/ui_demo.json"},maps:{later:"maps/optional.bin"}}));
+  const files=render(root).precache.map(([name])=>name);
+  for(const name of ["assets/manifest.json","assets/icons/item.png","assets/sprites/ui_demo.json","assets/sprites/ui_demo.png"]) assert.ok(files.includes(name),name);
+  assert.ok(!files.includes("assets/maps/optional.bin"));
 }));

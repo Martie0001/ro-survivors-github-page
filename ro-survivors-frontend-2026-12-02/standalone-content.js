@@ -1,6 +1,6 @@
 // Audited, fully registered items that had no local acquisition route when the
 // shop opened. The knuckles and katars now also drop (standalone-weapon-drops.js).
-// Waghnak (1801), retired ores and the in-run Artifact identities stay excluded.
+// Starter gear (including Waghnak), retired ores and the in-run Artifact identities stay excluded.
 export const STANDALONE_GEAR_IDS = Object.freeze([
   5038, 2299, 2256, 5013, 2234, 2311, 2353, 2367, 2515, 2507, 2418,
   2419, 2115, 2614, 2678, 2679, 1124, 1131, 1138, 1466, 1722, 1734,
@@ -11,9 +11,6 @@ export const STANDALONE_GEAR_IDS = Object.freeze([
   // Lantern Festival variants with complete native definitions and icons, but
   // no current monster/story acquisition route (including Pyramid).
   1118, 1209, 1213, 1352, 1409, 1461, 1506, 2227, 2506, 2623, 2625, 5167, 13435,
-  // Waghnak uses its native Taekwon definition with no weapon type, just as
-  // the native story reward 1806 does. A missing sprite is not a new wtype.
-  1801,
 ]);
 export const STANDALONE_CARD_IDS = Object.freeze([4003, 4007, 4085, 4143, 4144]);
 
@@ -395,12 +392,9 @@ export function createStandaloneCollectionStore(adapters) {
   const gearOffer = (current, id) => {
     if (!gearIds.has(id)) fail("invalid");
     const definition = sync(getGear, id);
-    const nativeWaghnak = id === 1801 && definition?.slot === "weapon"
-      && definition.jobs?.length === 1 && definition.jobs[0] === "taekwon";
     if (!isRecord(definition) || !gearSlots.has(definition.slot) || definition.starter
         || !validBonuses(definition)
-        || (definition.slot === "weapon" && !definition.wtype && !nativeWaghnak)) fail("unavailable");
-    if (id === 1801 && !nativeWaghnak) fail("unavailable");
+        || (definition.slot === "weapon" && !definition.wtype)) fail("unavailable");
     if ((definition.gender && definition.gender !== current.look.gender)
         || sync(canEquip, current, definition) !== true) fail("unavailable");
     const slots = sync(cardSlots, id, 0);
@@ -624,7 +618,6 @@ export function showStandaloneCollection({ characterId, onBack, ...adapters }) {
         ? [slotNames[entry.slot](), "Tier 1", tr("Ranuras", "Card slots", "卡槽", "Slots", "カードスロット") + " " + entry.prototype.cards.length, owned]
         : [names.card(), owned, tr("Insertadas", "Socketed", "已鑲嵌", "Inseridas", "装着済み") + " " + entry.socketed];
       if (category === "card" && quantity > 1) details.push(tr("Precio unitario","Unit price","單價","Preço unitário","単価") + " " + amount(entry.price));
-      if (category === "gear" && entry.id === 1801) details.push(tr("Aspecto sin arma", "Unarmed appearance", "暫用徒手外觀", "Aparência sem arma", "素手の外観"));
       const preview = category === "gear" ? adapters.gearDetails?.(entry.prototype, characterId)
         : adapters.cardDetails?.(entry.id, characterId);
       const bonusText = (preview?.bonuses ?? []).filter(value => typeof value === "string" && value.trim());
