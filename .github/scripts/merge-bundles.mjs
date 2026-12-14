@@ -187,6 +187,22 @@ const mainBundlePath = build+'main-B5fPZH1M.js';
 if (existsSync(mainBundlePath)) {
   const original = git('show',ours+':'+mainBundlePath);
   let main = readFileSync(mainBundlePath,'utf8');
+  // The fork's pet storage writer returns false on a rejected save. Upstream
+  // may unconditionally report evolution success after calling it; preserve
+  // the actual write result without changing evolution eligibility or rules.
+  const evolution = source => {
+    const matches = parse(source).body.filter(node=>node.type === 'FunctionDeclaration' && node.id?.name === 'G_');
+    assert.equal(matches.length,1,'Missing or ambiguous pet evolution function');
+    return source.slice(matches[0].start,matches[0].end);
+  };
+  if (evolution(original).includes('ww(t))')) {
+    const current = evolution(main);
+    if (!current.includes('ww(t))')) {
+      const reconciled = replaceSettlementBoundary(current,'ww(t),!0','ww(t)');
+      main = replaceSettlementBoundary(main,current,reconciled);
+      console.log('Preserved pet evolution save result.');
+    }
+  }
   const newAdvance = main.includes('advance(seconds, pace = 1)') &&
     main.includes('this.stepAcc += Math.min(seconds, frameLimit) * pace;') &&
     main.includes('W.advance(u.deltaMS/1e3,qc)');
