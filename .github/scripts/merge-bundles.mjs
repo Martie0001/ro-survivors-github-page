@@ -461,6 +461,105 @@ if (existsSync(pyramidTest) && readFileSync(mainBundlePath,'utf8').includes('con
   }
 }
 
+// v1.7 registers the former paid Waghnak ID as native starter equipment.
+// Retain that upstream acquisition rule, the saved item identity, and the
+// remaining fork shop inventory. Adapt the old paid-item tests to the
+// native starter plus a real purchasable knuckle, without relaxing guards.
+const contentPath='ro-survivors-frontend-2026-12-02/standalone-content.js';
+if (existsSync(contentPath) &&
+    readFileSync('ro-survivors-frontend-2026-12-02/build/soul_linker-JI7_ZzFw.js','utf8').includes('Vr(1801,"weapon",{jobs:kickJobs,wtype:')) {
+  let source=readFileSync(contentPath,'utf8');
+  if (source.includes('  1801,\n]);') || source.includes('  1801,\r\n]);')) {
+    source=source.replace(/\r\n/g,'\n');
+    source=replaceSettlementBoundary(source,
+      '  // Waghnak uses its native Taekwon definition with no weapon type, just as\n  // the native story reward 1806 does. A missing sprite is not a new wtype.\n  1801,\n','');
+    source=replaceSettlementBoundary(source,
+      '    const nativeWaghnak = id === 1801 && definition?.slot === "weapon"\n      && definition.jobs?.length === 1 && definition.jobs[0] === "taekwon";\n','');
+    source=replaceSettlementBoundary(source,'    if (id === 1801 && !nativeWaghnak) fail("unavailable");\n','');
+    source=replaceSettlementBoundary(source,' && !nativeWaghnak','');
+    source=source.replace(/^      if \(category === "gear" && entry\.id === 1801\) details\.push\([^\n]+\n/m,'');
+    parse(source);writeFileSync(contentPath,source);git('add','--',contentPath);
+  }
+  const contentTest='tests/standalone-content.test.mjs';
+  let unit=readFileSync(contentTest,'utf8').replace(/\r\n/g,'\n');
+  if(unit.includes('only the native Taekwon Waghnak definition may omit its weapon type')){
+    unit=replaceSettlementBoundary(unit,'STANDALONE_GEAR_IDS.length, 77','STANDALONE_GEAR_IDS.length, 76');
+    unit=replaceSettlementBoundary(unit,'new Set(STANDALONE_GEAR_IDS).size, 77','new Set(STANDALONE_GEAR_IDS).size, 76');
+    unit=replaceSettlementBoundary(unit,'gearDefinitions[1801] = { id: 1801, slot: "weapon", jobs: ["taekwon"], bonuses: [bonus] };','gearDefinitions[1801] = { id: 1801, slot: "weapon", jobs: ["taekwon","star_gladiator"], wtype: "knuckle", starter: true, bonuses: [] };');
+    const from=unit.indexOf('test("only the native Taekwon Waghnak definition');
+    const to=unit.indexOf('test("gear purchase makes one immutable',from);
+    assert.ok(from>=0&&to>from);
+    unit=unit.slice(0,from)+[
+      'test("native starter Waghnak is not a paid shop item, including for kick classes", () => {',
+      '  const f = fixture();',
+      '  const before = structuredClone(f.read());',
+      '  for (const job of ["swordsman","taekwon","star_gladiator"]) {',
+      '    f.setCharacter({ ...f.hero, job });',
+      '    assert.ok(!f.store.catalog("hero").gear.some(row => row.id === 1801));',
+      '    fails(() => f.store.buyGear("hero", 1801), "invalid");',
+      '  }',
+      '  assert.equal(f.commits(), 0);',
+      '  assert.deepEqual(f.read(), before);',
+      '  assert.ok(f.store.catalog("hero").gear.some(row => row.id === 1805));',
+      '  assert.equal(f.store.buyGear("hero", 1805).item.itemId, 1805);',
+      '});',
+      '',
+      ''
+    ].join('\n')+unit.slice(to);
+    unit=replaceSettlementBoundary(unit,'fails(() => f.store.buyGear("hero", 1801), "unavailable");','fails(() => f.store.buyGear("hero", 1801), "invalid");');
+    parse(unit);writeFileSync(contentTest,unit);git('add','--',contentTest);
+  }
+  const browserTest='tests/standalone-browser.mjs';
+  let browser=readFileSync(browserTest,'utf8').replace(/\r\n/g,'\n');
+  if(browser.includes('Native Waghnak unavailable or altered')){
+    browser=replaceSettlementBoundary(browser,' OI,II,BI,Aw,vg,yg,st,io,Yo,Pt,js,za,Wt,Ae,Zt,It,we,Gr,na,f_,PB,qB,QU,A3,',
+      ' OI,II,BI,Aw,vg,yg,st,io,Yo,Pt,js,za,Wt,Ae,Zt,It,we,Gr,na,f_,PB,qB,QU,A3,giveStarter:rC,');
+    const from=browser.indexOf('    const initial=await page.evaluate(()=>{',browser.indexOf('--waghnak-jewel-save-only'));
+    const to=browser.indexOf('      const gear=[2104,2614]',from);
+    assert.ok(from>=0&&to>from);
+    browser=browser.slice(0,from)+[
+      '    const initial=await page.evaluate(()=>{',
+      '      const t=window.__roTest,c=t.make("taekwon","waghnak-test");',
+      '      t.giveStarter(c);t.io(c);',
+      '      const native=t.st(c.id),starter=native.inventory.find(row=>row.uid===native.equipped.weapon);',
+      '      if(starter?.itemId!==1801||!t.Ae[1801].starter||!t.Ae[1801].wtype)throw Error("Native starter missing");',
+      '      const legacy={...t.Lh(1801,2),quality:0,tier:1,affixes:[]};',
+      '      t.saveStandaloneStash({...t.Pt(),inventory:[...t.Pt().inventory,legacy],kafra:100000,dust:1000});',
+      '      const store=t.createStandaloneCollectionStore(t.collectionAdapters);',
+      '      if(store.catalog(c.id).gear.some(row=>row.id===1801))throw Error("Starter sold in collection");',
+      '      const offer=store.catalog(c.id).gear.find(row=>row.id===1805);',
+      '      if(!offer)throw Error("Purchasable knuckle unavailable");',
+      '      const base=t.equippedStats(t.st(c.id));t.showArmorer(c.id);',
+      '      return {id:c.id,starter:starter.uid,legacy:legacy.uid,price:offer.price,before:t.Pt().kafra,damage:base.damageMult,crit:base.critChance};',
+      '    });',
+      '    await page.locator("[data-standalone-collection]").click();',
+      '    await page.locator("[data-sc-search]").fill("1801");',
+      '    assert.equal(await page.locator(\'[data-sc-buy="1801"]\').count(),0);',
+      '    await page.locator("[data-sc-search]").fill("1805");',
+      '    const purchase=page.locator(\'[data-sc-buy="1805"]\');',
+      '    assert.equal(await purchase.count(),1);await purchase.click();',
+      '    const equipped=await page.evaluate(async initial=>{',
+      '      const t=window.__roTest,c=t.st(initial.id),stash=t.Pt(),item=stash.inventory.find(row=>row.itemId===1805);',
+      '      if(!item||stash.kafra!==initial.before-initial.price)throw Error("Knuckle purchase");',
+      '      t.X5(c,item.uid);t.io(c);',
+      '      const current=t.st(c.id),stats=t.equippedStats(current),look=t.Qs(current);',
+      '      if(current.equipped.weapon!==item.uid||t.yg(current).weapon?.itemId!==1805)throw Error("Knuckle equip");',
+      '      if(Math.abs(stats.damageMult-initial.damage-.08)>1e-9||Math.abs(stats.critChance-initial.crit-.03)>1e-9)throw Error("Native knuckle bonuses");',
+      '      await t.Ta(t.Cn(current),current.look,look);',
+      '      const other=t.make("swordsman","waghnak-other");',
+      '      if(t.createStandaloneCollectionStore(t.collectionAdapters).catalog(other.id).gear.some(row=>[1801,1805].includes(row.id)))throw Error("Knuckle leaked to another class");',
+      ''
+    ].join('\n')+browser.slice(to);
+    browser=replaceSettlementBoundary(browser,'      if(c.equipped.weapon!==equipped.uid||Math.abs(mods.dmg-equipped.mods.dmg)>1e-9||Math.abs(mods.cd-equipped.mods.cd)>1e-9)throw Error("Jewel or weapon did not survive reload");',
+      '      if(c.equipped.weapon!==equipped.uid||Math.abs(mods.dmg-equipped.mods.dmg)>1e-9||Math.abs(mods.cd-equipped.mods.cd)>1e-9)throw Error("Jewel or weapon did not survive reload");\n      if(![initial.starter,initial.legacy].every(uid=>t.Pt().inventory.some(row=>row.uid===uid&&row.itemId===1801)))throw Error("Starter or legacy Waghnak lost during save");');
+    browser=replaceSettlementBoundary(browser,'world.loadout.weapon?.itemId!==1801','world.loadout.weapon?.itemId!==1805');
+    browser=replaceSettlementBoundary(browser,'Passed: Waghnak purchase, native stats, unarmed appearance, class restriction, new jewels reload and combat.',
+      'Passed: native starter, legacy Waghnak retention, knuckle purchase, class restriction, jewels reload and combat.');
+    // The next pass removes identical duplicate imports before parsing.
+    writeFileSync(browserTest,browser);git('add','--',browserTest);
+  }
+}
+
 // Git's line merge may retain the same test import at two different
 // positions. Remove only identical named imports; conflicting bindings
 // must still fail parsing. Check every shipped test before publication.
