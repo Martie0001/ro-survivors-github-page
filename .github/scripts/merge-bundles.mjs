@@ -609,6 +609,24 @@ if(incomingPrecache.includes('def startup_manifest(root):')){
   parse(sw);writeFileSync(swPath,sw);
   const unit=git('show',upstream+':'+deploymentTest);
   parse(unit);writeFileSync(deploymentTest,unit);
+  // The old fork stored missing ambient-map IDs in the manifest. The verified
+  // pack index now owns this metadata. Drop it only if every ID is represented
+  // upstream and the remaining manifest is unchanged. Never falsify pack hashes.
+  const manifestPath='ro-survivors-frontend-2026-12-02/assets/manifest.json';
+  const packIndexPath='ro-survivors-frontend-2026-12-02/assets/startup-packs.json';
+  const canonicalManifest=git('show',upstream+':'+manifestPath);
+  const incomingManifest=JSON.parse(canonicalManifest);
+  const candidateManifest=JSON.parse(readFileSync(manifestPath,'utf8'));
+  if(Object.hasOwn(candidateManifest,'unavailableMapAmbient')&&!Object.hasOwn(incomingManifest,'unavailableMapAmbient')){
+    const packIndex=JSON.parse(readFileSync(packIndexPath,'utf8'));
+    const covered=new Set(packIndex.silentMaps??[]);
+    const oldAmbient=candidateManifest.unavailableMapAmbient;
+    assert.ok(Array.isArray(oldAmbient)&&oldAmbient.every(id=>covered.has(id)),'Upstream startup packs must cover all fork silent maps');
+    delete candidateManifest.unavailableMapAmbient;
+    assert.deepEqual(candidateManifest,incomingManifest,'Fork manifest has other changes: regenerate startup packs');
+    writeFileSync(manifestPath,canonicalManifest);git('add','--',manifestPath);
+    console.log('Migrated redundant ambient metadata to upstream startup pack index.');
+  }
   git('add','--',precachePath,swPath,deploymentTest);
   console.log('Adopted upstream verified startup packs; retained fork recovery protocol.');
 } else {
