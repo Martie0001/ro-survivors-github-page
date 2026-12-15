@@ -1,4 +1,5 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -37,9 +38,11 @@ test("lightweight checks accept a complete shell and ignore external fonts witho
 test("sw.js is filled in with every shell file and its byte size, but not status or itself",()=>fixture(({root})=>{
   mkdirSync(join(root,"build"));writeFileSync(join(root,"build","chunk.js"),"export{};");
   writeFileSync(join(root,"standalone-new.js"),"export{};");writeFileSync(join(root,"legal.html"),"legal");
-  assert.deepEqual(render(root).precache,[
+  const {precache}=render(root);
+  assert.ok(precache.every(([, , hash]) => /^[a-f0-9]{64}$/.test(hash)));
+  assert.deepEqual(precache.map(([name, size]) => [name, size]),[
     ["app-manifest.json",2],["build/chunk.js",9],["dependency.js",21],["index.html",85],["main.js",25],
-    ["package.json",17],["standalone-new.js",9],["style.css",16],["assets/manifest.json",2],
+    ["package.json",17],["standalone-new.js",9],["style.css",16],
   ]);
 }));
 
@@ -64,21 +67,6 @@ test("sw.js carries the release.json version, or none without a release",()=>fix
   assert.equal(release(),"1.4.0");
 }));
 
-test("asset migration digests are generated from individual published bytes",()=>fixture(({root})=>{
-  writeFileSync(join(root,"sw.js"),TEMPLATE+"const ASSET_HASHES = JSON.parse(atob('__ASSET_HASHES__'));\n");
-  writeFileSync(join(root,"assets","sample.txt"),"same");
-  const hashes=()=>{
-    const result=spawnSync("python3",[fileURLToPath(new URL("../scripts/precache.py",import.meta.url)),"--root",root],{encoding:"utf8"});
-    assert.equal(result.status,0,result.stderr);
-    return JSON.parse(Buffer.from(result.stdout.match(/const ASSET_HASHES = JSON.parse\(atob\('([^']+)'\)\)/)[1],"base64"));
-  };
-  const first=hashes();
-  assert.match(first["assets/sample.txt"],/^[0-9a-f]{64}$/);
-  writeFileSync(join(root,"assets","sample.txt"),"diff");
-  assert.notEqual(hashes()["assets/sample.txt"],first["assets/sample.txt"]);
-  assert.equal(hashes()["assets/manifest.json"],first["assets/manifest.json"]);
-}));
-
 test("committed cache versions are rejected so branches stop conflicting on sw.js",()=>fixture(({root,check})=>{
   writeFileSync(join(root,"sw.js"),TEMPLATE.replace("ro-shell-__SHELL__","ro-shell-0123456789ab"));
   const result=check();assert.equal(result.status,1);assert.match(result.stderr,/ro-shell-__SHELL__ exactly once/);
@@ -90,6 +78,44 @@ test("a missing deployable file fails before publication",()=>fixture(({root,che
 
 test("invalid required JSON fails lightweight validation",()=>fixture(({root,check})=>{
   writeFileSync(join(root,"status.json"),"{invalid}");assert.equal(check().status,1);
+}));
+
+test("a broken index or corrupt pack cannot become a new offline release",()=>fixture(({root,check})=>{
+  const index = join(root, "assets/startup-packs.json");
+  writeFileSync(join(root, "standalone-startup-assets.js"), "export {};");
+  assert.match(check().stderr, /Missing startup-packs\.json/);
+  for (const body of ["null", "{invalid}", '{"version":2,"startup":null}']) {
+    writeFileSync(index, body);
+    const result = check();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid startup-packs\.json/);
+    assert.doesNotMatch(result.stderr, /Traceback/);
+  }
+  const file = "packs/startup-0000000000000000.bin";
+  mkdirSync(join(root, "assets/packs"));
+  writeFileSync(join(root, "assets", file), "corrupt");
+  writeFileSync(index, JSON.stringify({version:2, startup:{packs:[{file, sha256:"0".repeat(64)}]}}));
+  const result = check();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Corrupt startup pack/);
+}));
+
+test("manifestHash uses browser key ordering and rejects a stale index before publication",()=>fixture(({root,check})=>{
+  const digest = data => createHash("sha256").update(data).digest("hex");
+  const manifest = '{"items":{"20":{"name":"物品"},"3":{},"01":{},"1":{}}}';
+  const manifestHash = digest(JSON.stringify(JSON.parse(manifest)));
+  const sha256 = digest("pack"), file = "packs/startup-" + sha256.slice(0,16) + ".bin";
+  mkdirSync(join(root,"assets/packs"));
+  writeFileSync(join(root,"assets",file),"pack");
+  writeFileSync(join(root,"assets/manifest.json"),manifest);
+  writeFileSync(join(root,"assets/startup-packs.json"),JSON.stringify({
+    version:2, manifestHash, startup:{entries:1,packs:[{file,sha256}]},
+  }));
+  assert.equal(check().status,0);
+  writeFileSync(join(root,"assets/manifest.json"),manifest.replace("物品","物件"));
+  const result = check();
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/manifestHash.*build:startup/);
 }));
 
 test("relative static and dynamic imports must exist",()=>{
@@ -110,16 +136,4 @@ test("syntax errors are caught even when the cache manifest is up to date",()=>f
 
 test("root-relative resources are rejected to preserve fork Pages subpaths",()=>fixture(({root,check})=>{
   writeFileSync(join(root,"index.html"),'<script src="/main.js"></script>');const result=check();assert.equal(result.status,1);assert.match(result.stderr,/not portable/);
-}));
-
-test("startup assets are included without precaching entire maps",()=>fixture(({root})=>{
-  mkdirSync(join(root,"assets","sprites"));mkdirSync(join(root,"assets","icons"));mkdirSync(join(root,"assets","maps"));
-  writeFileSync(join(root,"assets","icons","item.png"),"icon");
-  writeFileSync(join(root,"assets","sprites","ui_demo.json"),JSON.stringify({image:"ui_demo.png"}));
-  writeFileSync(join(root,"assets","sprites","ui_demo.png"),"image");
-  writeFileSync(join(root,"assets","maps","optional.bin"),"map");
-  writeFileSync(join(root,"assets","manifest.json"),JSON.stringify({icons:{item:"icons/item.png"},sprites:{ui_demo:"sprites/ui_demo.json"},maps:{later:"maps/optional.bin"}}));
-  const files=render(root).precache.map(([name])=>name);
-  for(const name of ["assets/manifest.json","assets/icons/item.png","assets/sprites/ui_demo.json","assets/sprites/ui_demo.png"]) assert.ok(files.includes(name),name);
-  assert.ok(!files.includes("assets/maps/optional.bin"));
 }));
