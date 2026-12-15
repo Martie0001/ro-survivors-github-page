@@ -1,41 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createStandaloneJeweler, extendStandaloneJewelRecipes } from "../ro-survivors-frontend-2026-12-02/standalone-jeweler.js";
-
-test("local skill recipes only use the actual skill aspects and preserve the native table", () => {
-  const native = { swordsman: { bash: { dmg: true, utils: ["haste", "reach"] } } };
-  const weapon = (type, aspects, tags = ["physical"]) => ({
-    kind: "weapon", type, tags, create: () => ({ aspects: () => aspects }),
-  });
-  const skills = {
-    bash: weapon("single", ["dmg"]),
-    tornado_kick: weapon("aoe", ["dmg", "cd", "area", "count"]),
-    sprint: weapon("buff", ["cd", "duration"], ["buff"]),
-    brandish_spear: weapon("aoe", ["dmg", "cd", "area", "reach"]),
-    shared: weapon("single", ["dmg", "cd"]),
-    passive: { kind: "passive" },
-  };
-  const talents = [
-    { job: "knight", learn: "brandish_spear" },
-    { job: "knight", learn: "brandish_spear" },
-    { job: "knight", learn: "bash" },
-    { job: "knight", learn: "shared" },
-    { job: "crusader", learn: "shared" },
-    { job: "knight", learn: "passive" },
-    { job: "knight", learn: "absent" },
-  ];
-  const result = extendStandaloneJewelRecipes(native, skills, talents, ["knight", "crusader"]);
-  assert.equal(result.swordsman, native.swordsman);
-  assert.deepEqual(result.taekwon, {
-    tornado_kick: { dmg: true, utils: ["haste", "area"] },
-    sprint: { dmg: false, utils: ["haste"] },
-  });
-  assert.deepEqual(result.knight, {
-    brandish_spear: { dmg: true, utils: ["haste", "area", "reach"] },
-  });
-  assert.equal(result.crusader, undefined);
-  assert.deepEqual(Object.keys(native), ["swordsman"]);
-});
+import { createStandaloneJeweler } from "../ro-survivors-frontend-2026-12-02/standalone-jeweler.js";
 
 const rules = {
   craftDust: 100,
@@ -96,46 +61,6 @@ test("quality uses the published weighted boundaries", () => {
     const f = fixture({}, { random: () => roll });
     assert.equal(f.jeweler.craft("g.str"), `g.str.${expected}`, String(roll));
   }
-});
-
-test("batch crafting independently rolls every jewel and commits both costs once", () => {
-  const rolls=[0,.35,.65,.85,.965];
-  let calls=0;
-  const f=fixture({jewels:{"g.str.0":2}},{random:()=>rolls[calls++]});
-  const previous=structuredClone(f.read());
-  assert.deepEqual(f.jeweler.craftMany("g.str",5),[0,1,2,3,4].map(q=>"g.str."+q));
-  assert.equal(calls,5);
-  assert.equal(f.writes(),1);
-  assert.equal(f.read().dust,500);
-  assert.equal(f.read().kafra,5000);
-  assert.deepEqual(f.read().jewels,{"g.str.0":3,"g.str.1":1,"g.str.2":1,"g.str.3":1,"g.str.4":1});
-  assert.deepEqual(f.read().inventory,previous.inventory);
-});
-
-test("batch failures leave the entire stash untouched, including a later failed roll", () => {
-  let calls=0;
-  const f=fixture({}, {random:()=>++calls===3?NaN:0});
-  const before=structuredClone(f.read());
-  for(const count of [0,-1,1.5,101,NaN,"5"]) assert.throws(()=>f.jeweler.craftMany("g.str",count),{code:"invalid"});
-  assert.throws(()=>f.jeweler.craftMany("g.str",11),{code:"missing"});
-  assert.equal(calls,0);
-  assert.throws(()=>f.jeweler.craftMany("g.str",5),{code:"invalid"});
-  assert.equal(calls,3);
-  assert.deepEqual(f.read(),before);
-  assert.equal(f.writes(),0);
-  const overflow=fixture({jewels:{"g.str.0":Number.MAX_SAFE_INTEGER-1}});
-  assert.throws(()=>overflow.jeweler.craftMany("g.str",2),{code:"overflow"});
-  assert.equal(overflow.writes(),0);
-});
-
-test("100-jewel batch charges the exact original unit prices and respects subsequent balance", () => {
-  const f=fixture({dust:10000,kafra:100000});
-  assert.equal(f.jeweler.craftMany("g.str",100).length,100);
-  assert.equal(f.read().jewels["g.str.0"],100);
-  assert.equal(f.read().dust,0);
-  assert.equal(f.read().kafra,0);
-  assert.throws(()=>f.jeweler.craftMany("g.str",1),{code:"missing"});
-  assert.equal(f.writes(),1);
 });
 
 test("breaking mixed qualities aggregates duplicates and returns only newly earned dust", () => {

@@ -1,49 +1,5 @@
 /** Local transactions for the existing jeweler UI. Equipped jewels live in
  * inventory[].jewels; the quantities in stash.jewels are loose jewels only. */
-// These are the extended job skill lists in the bundled native XT registry.
-// Second-job skills are read from their actual talent learn nodes instead.
-// This is an explicitly local extension of the native jewel economy, not a
-// recovered server recipe list. No new prices or effect magnitudes are used.
-const extendedJobSkills = {
-  taekwon: ["tornado_kick", "heel_drop", "roundhouse", "counter_kick", "sprint"],
-  ninja: ["shuriken", "kunai", "huuma", "flaming_petals", "lightning_strike"],
-  gunslinger: ["triple_action", "rapid_shower", "spread_attack", "desperado", "ground_drift", "tracking"],
-};
-
-export function extendStandaloneJewelRecipes(native, skills, talents, promotedJobs) {
-  const registry = { ...native };
-  const owners = new Map();
-  const existing = new Set(Object.values(native).flatMap(group => Object.keys(group)));
-  const promoted = new Set(promotedJobs);
-  const add = (job, id) => {
-    if (existing.has(id) || !Object.hasOwn(skills, id)) return;
-    if (!owners.has(id)) owners.set(id, new Set());
-    owners.get(id).add(job);
-  };
-  for (const [job, ids] of Object.entries(extendedJobSkills)) {
-    for (const id of ids) add(job, id);
-  }
-  for (const talent of Object.values(talents)) {
-    if (promoted.has(talent.job) && talent.learn) add(talent.job, talent.learn);
-  }
-  for (const [id, jobs] of owners) {
-    // A skill jewel key contains no owner; do not give ambiguous keys a
-    // guessed class owner. Only actual weapon skills have recipe effects.
-    if (jobs.size !== 1) continue;
-    const skill = skills[id];
-    if (skill.kind !== "weapon" || typeof skill.create !== "function") continue;
-    const aspects = new Set(skill.create().aspects());
-    const dmg = aspects.has("dmg") && !["buff", "control"].includes(skill.type)
-      && skill.tags.some(tag => ["physical", "magic", "hybrid"].includes(tag));
-    const utils = [["cd", "haste"], ["area", "area"], ["reach", "reach"], ["pierce", "pierce"]]
-      .filter(([aspect]) => aspects.has(aspect)).map(([, util]) => util);
-    if (!dmg && !utils.length) continue;
-    const job = [...jobs][0];
-    (registry[job] ??= {})[id] = { dmg, utils };
-  }
-  return registry;
-}
-
 export class StandaloneJewelerError extends Error {
   constructor(code, message) {
     super(message);
@@ -152,19 +108,18 @@ export function createStandaloneJeweler({
     }
   };
 
-  function craftMany(spec, count) {
-    return transact((stash, loose) => {
-      if (typeof spec !== "string" || !Number.isSafeInteger(count) || count < 1 || count > 100) fail("invalid");
-      const recipe = checkedJewel(`${spec}.0`);
-      // Retired gems can be broken, but not crafted.
-      if (!canCraftJewel(recipe)) fail("invalid");
-      const dust = checkedAmount(stash.dust ?? 0);
-      const kafra = checkedAmount(stash.kafra ?? 0);
-      const dustCost = craftDust * count, kafraCost = craftKafra * count;
-      if (!safeAmount(dustCost) || !safeAmount(kafraCost)) fail("overflow");
-      if (dust < dustCost || kafra < kafraCost) fail("missing");
-      const jewels = { ...loose }, result = [];
-      for (let index = 0; index < count; index++) {
+  return {
+    craft(spec, characterId) {
+      return transact((stash, loose) => {
+        if (typeof spec !== "string") fail("invalid");
+        const recipe = checkedJewel(`${spec}.0`);
+        // The save parser also accepts retired gems. Only current recipes may
+        // be crafted; legacy jewels can still be broken into dust.
+        if (!canCraftJewel(recipe, characterId)) fail("invalid");
+        const dust = checkedAmount(stash.dust ?? 0);
+        const kafra = checkedAmount(stash.kafra ?? 0);
+        if (dust < craftDust || kafra < craftKafra) fail("missing");
+
         const roll = random();
         if (!Number.isFinite(roll) || roll < 0 || roll >= 1) fail("invalid");
         const target = roll * totalWeight;
@@ -175,16 +130,18 @@ export function createStandaloneJeweler({
         }
         const key = jewelKey({ ...recipe, quality });
         checkedJewel(key);
-        jewels[key] = checkedSum(checkedAmount(jewels[key] ?? 0), 1);
-        result.push(key);
-      }
-      return { next: { ...stash, dust: dust - dustCost, kafra: kafra - kafraCost, jewels }, result };
-    });
-  }
-
-  return {
-    craft(spec) { return craftMany(spec, 1)[0]; },
-    craftMany,
+        const quantity = checkedSum(checkedAmount(loose[key] ?? 0), 1);
+        return {
+          next: {
+            ...stash,
+            dust: dust - craftDust,
+            kafra: kafra - craftKafra,
+            jewels: { ...loose, [key]: quantity },
+          },
+          result: key,
+        };
+      });
+    },
 
     breakJewels(selections) {
       return transact((stash, loose) => {

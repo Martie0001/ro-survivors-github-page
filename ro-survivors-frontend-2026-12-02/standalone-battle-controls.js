@@ -1,13 +1,14 @@
-const ORIGINAL_SPEEDS = [1, 2, 3];
-const SPEEDS = [1, 2, 3, 4, 5];
-const ENEMY_SPEEDS = [1, 1.5, 1.75, 2, 3, 4, 5];
+import { soloSpeedPolicy } from "./fork-speed-policy.js";
+const ORIGINAL_SPEEDS = soloSpeedPolicy.originalGameSpeeds;
+const SPEEDS = soloSpeedPolicy.gameSpeeds;
+const ENEMY_SPEEDS = soloSpeedPolicy.enemySpeeds;
 export const battleSpeedOptions = (extended = true) => extended ? SPEEDS : ORIGINAL_SPEEDS;
-export const enemySpeedLimit = (original, extended) => extended ? 5 : original;
+export const enemySpeedLimit = (original, extended) => extended ? soloSpeedPolicy.maxEnemySpeed : original;
 // The original difficulty contribution remains capped by its original limits.
-export const extraEnemySpawnFactor = (speed, extended = true) => extended ? Math.max(1, Math.min(5, speed) / 1.75) : 1;
+export const extraEnemySpawnFactor = (speed, extended = true) => extended ? Math.max(1, Math.min(soloSpeedPolicy.maxEnemySpeed, speed) / soloSpeedPolicy.spawnThreshold) : 1;
 // Keep the original fixed 1/60-second simulation step; only extend the
 // catch-up budget for the newly available 4x/5x local game speeds.
-export const battleStepBudget = (pace, extended = true) => extended && pace > 3 ? Math.ceil(3 * pace) : 5;
+export const battleStepBudget = (pace, extended = true) => extended && pace > 3 ? Math.ceil(3 * pace) : soloSpeedPolicy.originalStepBudget;
 const COMPACT_KEY = "ro-survivors:battle-compact-drops";
 const AUTO_OPEN_KEY = "ro-survivors:battle-auto-open";
 const DEFAULTS_KEY = "ro-survivors:battle-auto-defaults";

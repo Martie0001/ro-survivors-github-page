@@ -4,16 +4,18 @@ import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { STANDALONE_GEAR_IDS, STANDALONE_CARD_IDS, ARENA_PRIZE_CARD, STANDALONE_STAGE_ENCOUNTERS } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
+import { STANDALONE_GEAR_IDS } from "../ro-survivors-frontend-2026-12-02/standalone-content.js";
+import { verifySkillJewels } from "./skill-jewels-browser.mjs";
 import { verifyTalentGates } from "./talent-gates-browser.mjs";
 import { verifyPyramid } from "./pyramid-browser.mjs";
 import { PYRAMID_WAVES } from "../ro-survivors-frontend-2026-12-02/standalone-pyramid.js";
 
 import { verifyFalcon } from "./falcon-browser.mjs";
 import { verifyMount } from "./mount-browser.mjs";
+import { verifyStealth } from "./stealth-browser.mjs";
 import { verifyInventoryEquip } from "./inventory-equip-browser.mjs";
 import { verifyCardScores, verifyMonsterCards } from "./monster-cards-browser.mjs";
-import { verifyGearDrops } from "./gear-drops-browser.mjs";
+import { verifyGearDrops, verifySkillAffixes } from "./gear-drops-browser.mjs";
 import { verifyPyramidGameplay } from "./pyramid-gameplay-browser.mjs";
 import { verifyPyramidEdges } from "./pyramid-edge-browser.mjs";
 import { verifyPyramidModifiers } from "./pyramid-modifier-browser.mjs";
@@ -47,13 +49,14 @@ const url = await new Promise((resolve, reject) => {
 // are never written into the shipped game or the user's browser profile.
 const hook = `
 window.__roTest={camera:ut,movementScale:pm,skillDeityMinimum:Hu.level,
- OI,II,BI,Aw,vg,yg,st,io,Yo,Pt,js,za,Wt,Ae,Zt,It,we,Gr,na,f_,PB,qB,QU,A3,giveStarter:rC,
+ skillJewels,advancedSkillsFor,glastAdvancement,pg,yi,
+ OI,II,BI,Aw,vg,yg,st,io,Yo,Pt,js,za,Wt,Ae,Zt,It,we,Gr,na,f_,PB,qB,QU,A3,
  Rw,ao,ob,Rk,ub,Lh,ig,kn,X5,LG,Ta,RE,Cn,Qs,ox,I1,e3,sC,MI,Bc,ww,D5,b9,g9,$h,ug,Rc,Lv,
  achievements:aC,saveAchievements:ad,closeStylist:t3,
  talentTreeHtml:FA,talentTooltip:zf,
  showArmorer:VU,openCollection,collectionAdapters,createStandaloneCollectionStore,Ri,Xo,Wl,Ca,
  openFestival:()=>x9(localFestivalControls,()=>{}),festivalInfo:localFestivalControls.info,festivalDefs:()=>({balls:Fc,frags:vi,incense:ku,cost:$b.incense,cosmetics:Xl.map(dx),cards:oR}),festivalOwned:()=>[...Jv()],festivalSlot:id=>_a[id].slot,festivalWorn:id=>og(id),festivalOdds:()=>({normal:pt.louyang.rare.chance,boost:$b.incenseChance}),festivalLight:uT,useLocalFestivalIncense,openCharacter:LG,
- saveLocalJewelSocket,jewelRecipeTable,nativeJewelRecipes:()=>Gr,Vu,pg,Eh,tx,app:Es,scene:()=>re,getWorld:()=>W,close:cl,start:Zi,An,normalizeDifficulty:Sn,
+ saveLocalJewelSocket,Eh,tx,app:Es,scene:()=>re,getWorld:()=>W,close:cl,start:Zi,An,normalizeDifficulty:Sn,
  expectedJobProgress:(c,gain)=>Qu(c.jobLevel,c.jobExp,gain,xh,Wi(c.job)),
  settle:Pc,saveRun:kI,savedRun:Ah,discardRun:V1,pauseBattle:_c,hideGameover:()=>ve('gameover'),arenaPrize:eB,openMailbox:C9,openPresets:k9,presetSnapshot:v9,
  hideSplash:()=>Gt.hide(),showOptions:Df,openWiki:i3,showStages:EG,showDifficulty:Hg,stageEntries:()=>We.map((s,i)=>({id:s.id,i,map:!!s.map,season:!!s.season})),saveStandaloneStash,
@@ -68,7 +71,7 @@ window.__roTest={camera:ut,movementScale:pm,skillDeityMinimum:Hu.level,
  stage:id=>pt[id],classDef:_e,We,Ym,Xe,eb,gearDrops:qi,gearRate:ry,dropEnemyGear:Is.prototype.dropEnemyGear,translate:d,getSpecialHitUntil:enemy=>B2.get(enemy)??0,
  cardName:jt,cardImage:Ca,socketCard:vb,settings:Be,
  cardScore:Wl,gearScore:hl,jewelScore:nI,equippedStats:K5,
- bonusScore:gg,affixBonuses:Vv,removeCard:Xu,
+ bonusScore:gg,affixBonuses:Vv,removeCard:Xu,rollAffixes:Sh,damagingSkills:EL,
  setMode(fn){const previous=isStandaloneGame;isStandaloneGame=fn;return previous;}
 };`;
 
@@ -972,67 +975,7 @@ try {
     console.log("Passed: mobile exact quantities, cross-filter selection, cancel, confirmation and dust.",JSON.stringify(report.jewelBreak));
     await context.close();
   } else if (process.argv.includes("--jewel-recipes-only")) {
-    const integrated=await page.evaluate(async()=>{
-      const t=window.__roTest, table=t.jewelRecipeTable(), native=t.nativeJewelRecipes();
-      const extensions=Object.entries(table).filter(([job])=>!Object.hasOwn(native,job));
-      const records=[],seen=new Set();
-      const compare=(got,want,why)=>{if(Math.abs(got-want)>1e-9)throw Error(why+": "+got+" != "+want)};
-      for(const [job,group] of Object.entries(native))if(table[job]!==group)throw Error("Original recipes replaced");
-      t.saveStandaloneStash({...t.Pt(),kafra:1000000,dust:100000});
-      for(const [job,group] of extensions){
-        const c=t.make(job,"jewel-hero");
-        const gear=[2104,2614].map(id=>({...t.Lh(id,t.ig(id,0)),tier:3,quality:0,affixes:[]}));
-        t.saveStandaloneStash({...t.Pt(),inventory:[...t.Pt().inventory,...gear]});
-        const equipped=t.st(c.id);
-        for(const item of gear)t.X5(equipped,item.uid);
-        t.io(equipped);
-        const rows=[];
-        for(const [id,recipe] of Object.entries(group)){
-          if(seen.has(id))throw Error("Duplicate skill "+id);seen.add(id);
-          const aspects=t.we[id].create().aspects();
-          const recipes=[...(recipe.dmg?[["r."+id,"dmg",gear[0]]]:[]),...recipe.utils.map(util=>["y."+id+"."+util,util==="haste"?"cd":util,gear[1]])];
-          for(const [spec,aspect,item] of recipes){
-            if(!aspects.includes(aspect))throw Error("Unsupported aspect "+spec);
-            const before=t.Pt(),base=t.yg(t.st(c.id)).mods[id]?.[aspect]??0;
-            const key=await t.PB(spec),jewel=t.na(key),after=t.Pt();
-            if(!jewel||t.Vu(id)?.job!==job||after.kafra!==before.kafra-1000||after.dust!==before.dust-100||after.jewels[key]!==1)throw Error("Incorrect craft "+spec);
-            t.saveLocalJewelSocket(c.id,item.uid,0,key);
-            const mod=t.yg(t.st(c.id)).mods[id]?.[aspect]??0;
-            compare(mod-base,t.pg(jewel,t.Eh(item.itemId)),spec);
-            t.saveLocalJewelSocket(c.id,item.uid,0,null);
-            compare(t.yg(t.st(c.id)).mods[id]?.[aspect]??0,base,"Removal "+spec);
-            if(t.Pt().jewels?.[key])throw Error("Removed jewel returned to inventory");
-            rows.push(spec);
-          }
-        }
-        records.push({job,skills:Object.keys(group).length,recipes:rows.length,damage:rows.filter(x=>x.startsWith("r.")).length,utility:rows.filter(x=>x.startsWith("y.")).length});
-      }
-      const nativeBefore=JSON.stringify(native);
-      const old=t.setMode(()=>false);
-      try{
-        if(t.na("r.brandish_spear.0")||!t.na("r.bash.0")||JSON.stringify(t.jewelRecipeTable())!==nativeBefore)throw Error("Online recipe isolation");
-      }finally{t.setMode(old)}
-      const c=t.make("knight","jewel-ui");
-      t.QU(c.id,()=>{});
-      return {records,skills:seen.size,recipes:records.reduce((sum,row)=>sum+row.recipes,0)};
-    });
-    assert.equal(integrated.records.length,17);
-    assert.equal(integrated.skills,100);
-    await page.locator('#jw-tabs [data-tab="craft"]').click();
-    await page.locator('#jw-content [data-col="r"]').click();
-    assert.equal(await page.locator('#jw-content [data-jewel-job="swordsman"]').count(),1);
-    await page.locator('#jw-content [data-jewel-job="knight"]').click();
-    await page.locator('#jw-content [data-what="brandish_spear"]').click();
-    await page.locator('#jw-go').click();
-    await page.locator('#jw-content .jw-got').waitFor({state:"visible"});
-    const crafted=await page.evaluate(()=>Object.keys(window.__roTest.Pt().jewels??{}).find(key=>key.startsWith("r.brandish_spear.")));
-    assert.ok(crafted);
-    await page.locator('#jw-content [data-jewel-job="swordsman"]').click();
-    assert.equal(await page.locator('#jw-content [data-what="bash"]').count(),1);
-    assert.deepEqual(errors,[]);
-    report.jewelRecipes={...integrated,crafted,pageErrors:errors};
-    await writeFile(new URL("standalone-jewel-recipes-browser.json",results),JSON.stringify(report,null,2));
-    console.log("Passed: extended skill jewel transactions, actual loadout modifiers, removal, mode isolation and NPC UI.",JSON.stringify(report.jewelRecipes));
+    report.skillJewels=await verifySkillJewels(page);
     await context.close();
   } else if (process.argv.includes("--waghnak-jewel-save-only")) {
     const initial=await page.evaluate(()=>{
@@ -1847,6 +1790,8 @@ try {
   } else {
   report.gearDrops = await verifyGearDrops(page);
   console.log("Gear drop tables:", report.gearDrops);
+  report.skillAffixes = await verifySkillAffixes(page);
+  console.log("T4 skill affixes:", report.skillAffixes);
   if (process.env.RO_PACKING_BASELINE) {
     report.pyramidPacking = await verifyPyramidPacking(page, url, process.env.RO_PACKING_BASELINE);
     console.log("Pyramid packing:", JSON.stringify(report.pyramidPacking));
@@ -1951,6 +1896,8 @@ try {
   });
 
   console.log('Combat rules:',JSON.stringify(report.combatRules));
+  report.stealth = await verifyStealth(page);
+  console.log("Stealth:", JSON.stringify(report.stealth));
 
   report.jeweler = await page.evaluate(async () => {
     const t = window.__roTest, c = t.make('swordsman');
@@ -1975,6 +1922,11 @@ try {
   });
   assert.ok(report.jeweler.tabs.every(t => !t.hidden));
   await page.locator("#jw-close").click();
+
+  const beforeJewels = await page.evaluate(() => window.__roTest.Pt());
+  report.skillJewels = await verifySkillJewels(page);
+  await page.evaluate(stash => window.__roTest.Yo(stash), beforeJewels);
+  console.log("Skill jewels:", report.skillJewels);
 
   report.collection = await page.evaluate(async () => {
     const t=window.__roTest, store=t.createStandaloneCollectionStore(t.collectionAdapters);
