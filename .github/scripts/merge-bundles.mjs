@@ -576,9 +576,42 @@ if (existsSync(contentPath) &&
   }
 }
 
-// Python's platform default encoding is not necessarily UTF-8 on Windows.
-// The shipped SW template and release metadata are explicitly UTF-8.
+// PWA is an upstream-owned subsystem. New versions using verified startup packs
+// must not receive the older raw-asset precache patch or its obsolete tests.
 const precachePath='scripts/precache.py';
+const incomingPrecache=git('show',upstream+':'+precachePath).replace(/\r\n/g,'\n');
+if(incomingPrecache.includes('def startup_manifest(root):')){
+  const swPath='ro-survivors-frontend-2026-12-02/sw.js';
+  const deploymentTest='tests/deployment-check.test.mjs';
+  const python=incomingPrecache
+    .replaceAll('.read_text()', '.read_text(encoding="utf-8")')
+    .replace('sys.stdout.write(render(args.root))','sys.stdout.buffer.write(render(args.root).encode("utf-8"))');
+  writeFileSync(precachePath,python);
+  // Keep upstream integrity checks and pack lifecycle. Preserve the fork's
+  // recovery entry and client-query contract, not the previous cache layout.
+  let sw=git('show',upstream+':'+swPath).replace(/\r\n/g,'\n');
+  const currentLocal=git('show',ours+':'+swPath).replace(/\r\n/g,'\n');
+  if(currentLocal.includes('otherGameClients')&&!sw.includes('otherGameClients')){
+    sw=replaceSettlementBoundary(sw,"  else if (d && d.t === 'release?') e.ports[0]?.postMessage({ t: 'release', release: RELEASE });",
+      "  else if (d && d.t === 'release?') {\n    const reply = { t: 'release', release: RELEASE, shell: SHELL };\n    if (!d.checkClients) e.ports[0]?.postMessage(reply);\n    else e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clients => {\n      const otherGameClients = clients.filter(client => {\n        const url = new URL(client.url);\n        return url.origin === SCOPE.origin && (url.pathname === SCOPE.pathname || url.pathname === SCOPE.pathname + 'index.html');\n      }).length;\n      e.ports[0]?.postMessage({ ...reply, otherGameClients });\n    }));\n  }");
+  }
+  if(currentLocal.includes("url.pathname === SCOPE.pathname + 'update.html'")&&!sw.includes("url.pathname === SCOPE.pathname + 'update.html'")){
+    sw=replaceSettlementBoundary(sw,"  if (url.origin !== SCOPE.origin || !url.pathname.startsWith(SCOPE.pathname)) return;",
+      "  if (url.origin !== SCOPE.origin || !url.pathname.startsWith(SCOPE.pathname)) return;\n  if (url.pathname === SCOPE.pathname + 'update.html' || url.pathname === SCOPE.pathname + 'sw.js') {\n    e.respondWith(fetch(req, {cache: 'no-store'}));\n    return;\n  }");
+  }
+  // Only networkFirst (manifest) can use a query-independent cached response.
+  if(sw.includes('async function networkFirst(req, cacheName)')){
+    const from=sw.indexOf('async function networkFirst(req, cacheName)');
+    const to=sw.indexOf('\nasync function ',from+1);
+    const part=sw.slice(from,to<0?undefined:to);
+    sw=sw.slice(0,from)+part.replaceAll('cached(cache, req, { ignoreVary: true })','cached(cache, req, { ignoreVary: true, ignoreSearch: true })')+(to<0?'':sw.slice(to));
+  }
+  parse(sw);writeFileSync(swPath,sw);
+  const unit=git('show',upstream+':'+deploymentTest);
+  parse(unit);writeFileSync(deploymentTest,unit);
+  git('add','--',precachePath,swPath,deploymentTest);
+  console.log('Adopted upstream verified startup packs; retained fork recovery protocol.');
+} else {
 if(existsSync(precachePath)){
   const source=readFileSync(precachePath,'utf8');
   const fixed=source.replace('json.loads(path.read_text())','json.loads(path.read_text(encoding="utf-8"))')
@@ -672,6 +705,7 @@ if(existsSync(precachePath)){
     ].join('\n');
     parse(unit);writeFileSync(deploymentTest,unit);git('add','--',deploymentTest);
   }
+}
 }
 
 // The local browser harness adds a large scenario dispatch before the normal
