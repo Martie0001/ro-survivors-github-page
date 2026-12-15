@@ -135,6 +135,8 @@ jobs:
             echo 'No supported precache implementation' >&2
             exit 1
           fi
+          # Restore upstream-owned modules and apply independent fork policy.
+          node .github/scripts/reconcile-fork-ownership.mjs "$upstream"
           # Derive hints from the merged import graph, not the original upstream bundle.
           npm ci --ignore-scripts
           node .github/scripts/refresh-startup-preloads.mjs
