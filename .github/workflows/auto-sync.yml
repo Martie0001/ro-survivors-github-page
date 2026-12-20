@@ -90,14 +90,6 @@ jobs:
           base=$(git rev-parse HEAD)
           git fetch --no-tags https://github.com/Unknown-ai-game/ro-survivors-github-page.git refs/heads/main
           upstream=$(git rev-parse FETCH_HEAD)
-          # Finish the tested initial reconciliation before catching up again.
-          checkpoint=165ce506bfbcbff425aab84bbefe3a6eae5c287a
-          if git merge-base --is-ancestor "$checkpoint" "$upstream" &&
-             ! git merge-base --is-ancestor "$checkpoint" "$base" &&
-             [ "$(git merge-base "$base" "$upstream")" = acf57dd9f2d58f5e96b43e053ba562494833c6a8 ]; then
-            printf 'First catch-up checkpoint: %s (upstream latest: %s)\n' "$checkpoint" "$upstream" >> "$GITHUB_STEP_SUMMARY"
-            upstream="$checkpoint"
-          fi
           if git merge-base --is-ancestor "$upstream" "$base"; then
             echo 'updated=false' >> "$GITHUB_OUTPUT"
             echo '目前已包含上游正式版，不需合併。' >> "$GITHUB_STEP_SUMMARY"
@@ -106,22 +98,15 @@ jobs:
           git merge-base "$base" "$upstream" >/dev/null
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          # Retain non-conflicting fork changes. Upstream wins conflicting hunks.
-          if ! git merge --no-ff --no-commit -X theirs "$upstream"; then
-            git rev-parse --verify MERGE_HEAD >/dev/null
-          fi
+          # Normal three-way merge: upstream changes and the fork's few deliberate
+          # changes (speed, game-library integration) both survive. Overlapping
+          # edits stop the sync instead of silently dropping either side.
+          git merge --no-ff --no-commit "$upstream" || git rev-parse --verify MERGE_HEAD >/dev/null
           # Preserve the fork's own workflow and deployment configuration.
           git restore --source="$base" --staged --worktree -- .github
-          # Resolve a snapshot of the Git index synchronously, without lock races.
-          node .github/scripts/resolve-conflicts.mjs "$upstream"
-          if [ -n "$(git ls-files -u)" ]; then
-            echo '仍有無法安全解決的合併衝突，保留正式版。' >&2
-            exit 1
-          fi
+          npm install --prefix "$RUNNER_TEMP/ro-merge-deps" --no-audit --no-fund --no-save --package-lock=false --ignore-scripts acorn@8.15.0
+          RO_ACORN_PATH="$RUNNER_TEMP/ro-merge-deps/node_modules/acorn" node .github/scripts/sync-upstream.mjs "$base" "$upstream"
           git diff --cached --exit-code "$base" -- .github
-          # Merge packed JavaScript by declaration instead of physical minified lines.
-          npm install --prefix "$RUNNER_TEMP/ro-merge-deps" --no-audit --no-fund --no-save --package-lock=false --ignore-scripts acorn@8.15.0 eslint-scope@8.4.0
-          RO_ACORN_PATH="$RUNNER_TEMP/ro-merge-deps/node_modules/acorn" RO_ESLINT_SCOPE_PATH="$RUNNER_TEMP/ro-merge-deps/node_modules/eslint-scope" node .github/scripts/merge-bundles.mjs "$base" "$upstream"
           # Upstream now renders cache hashes when serving/staging the game.
           # Do not commit generated values once the template architecture exists.
           if [ -f scripts/precache.py ] && [ ! -f scripts/update-precache.py ]; then
@@ -135,18 +120,16 @@ jobs:
             echo 'No supported precache implementation' >&2
             exit 1
           fi
-          # Restore upstream-owned modules and apply independent fork policy.
-          node .github/scripts/reconcile-fork-ownership.mjs "$upstream"
           # Derive hints from the merged import graph, not the original upstream bundle.
           npm ci --ignore-scripts
           node .github/scripts/refresh-startup-preloads.mjs
           git add -- ro-survivors-frontend-2026-12-02/index.html
           git diff --exit-code
-          git commit --no-gpg-sign -m "Merge upstream release $(git rev-parse --short "$upstream") (upstream-first)"
+          git commit --no-gpg-sign -m "Merge upstream release $(git rev-parse --short "$upstream")"
           candidate=$(git rev-parse HEAD)
           git diff --exit-code "$base" "$candidate" -- .github
           printf 'updated=true\nbase=%s\nupstream=%s\ncandidate=%s\n' "$base" "$upstream" "$candidate" >> "$GITHUB_OUTPUT"
-          printf '### 上游優先整合候選\n- 原主分支：%s\n- 上游正式版：%s\n- 候選：%s\n' "$base" "$upstream" "$candidate" >> "$GITHUB_STEP_SUMMARY"
+          printf '### 上游整合候選\n- 原主分支：%s\n- 上游正式版：%s\n- 候選：%s\n' "$base" "$upstream" "$candidate" >> "$GITHUB_STEP_SUMMARY"
           git bundle create "$RUNNER_TEMP/ro-upstream-merge.bundle" HEAD "^$base"
       - name: Preserve the exact candidate before executing game tests
         if: steps.merge.outputs.updated == 'true'
