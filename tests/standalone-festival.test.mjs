@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import vm from "node:vm";
+import {XMAS_BALL_CARD_RATES} from "../ro-survivors-frontend-2026-12-02/standalone-xmas-cards.js";
+import {XMAS_BALL_IDS} from "../ro-survivors-frontend-2026-12-02/standalone-xmas.js";
 import {readSave,describeStandaloneSave} from "../ro-survivors-frontend-2026-12-02/save-transfer.js";
 const base="../ro-survivors-frontend-2026-12-02/build/";
 const main=readFileSync(new URL(base+"main-B5fPZH1M.js",import.meta.url),"utf8");
@@ -18,7 +20,7 @@ function fixture({rolls=[.5,0],standalone=true,balls=9}={}){
   const data=new Map([[key,JSON.stringify(original)],[cosmeticKey,JSON.stringify({owned:[5364],worn:{}})]]);
   let fail=false,lit=true,writes=0;
   const ds={getItem:k=>data.get(k)??null,setItem(k,v){if(fail&&k===key)throw Error("quota");data.set(k,v);writes++}};
-  const context=vm.createContext({ds,h1:ds,Ir:key,f1:cosmeticKey,xa:k=>k,p1:k=>k,Lw:k=>JSON.parse(ds.getItem(k)),PL:()=>{},Yo:a=>{try{ds.setItem(key,JSON.stringify(a))}catch{}},Fc:[1,2,3],vi:[4,5,6],ku:7,Xl:[0,1,2],$b:{incense:[3,3,3]},dx:()=>[5312,5364],oR:[[10],[11],[12]],en:{5312:{slot:"head_top"},5364:{slot:"head_top"}},Jv:()=>context.TO(),d:s=>s,S:s=>s,dT:()=>lit,uT:v=>{lit=v},Math:Object.assign(Object.create(Math),{random:()=>rolls.shift()??0.5}),document:{documentElement:{dataset:{gameMode:standalone?"standalone":"online"}}},location:{hostname:"localhost"},console:{warn:()=>{}}});
+  const context=vm.createContext({XMAS_BALL_CARD_RATES,festivalBall:a=>context.Xl.includes(a)||XMAS_BALL_IDS.includes(a),ds,h1:ds,Ir:key,f1:cosmeticKey,xa:k=>k,p1:k=>k,Lw:k=>JSON.parse(ds.getItem(k)),PL:()=>{},Yo:a=>{try{ds.setItem(key,JSON.stringify(a))}catch{}},Fc:[1,2,3],vi:[4,5,6],ku:7,Xl:[0,1,2],$b:{incense:[3,3,3]},dx:()=>[5312,5364],oR:[[10],[11],[12]],en:{5312:{slot:"head_top"},5364:{slot:"head_top"}},Jv:()=>context.TO(),d:s=>s,S:s=>s,dT:()=>lit,uT:v=>{lit=v},Math:Object.assign(Object.create(Math),{random:()=>rolls.shift()??0.5}),document:{documentElement:{dataset:{gameMode:standalone?"standalone":"online"}}},location:{hostname:"localhost"},console:{warn:()=>{}}});
   vm.runInContext([extract(main,"function Pt(","function Yo("),extract(main,"function localFestivalInfo(","const localFestivalControls="),extract(main,"function saveStandaloneStash(","function refineStandaloneGear("),extract(soul,"function Sl(","function om("),extract(soul,"function TO(","function zO(")].join("\n"),context);
   return {context,account:()=>JSON.parse(ds.getItem(key)),fail:v=>{fail=v},writes:()=>writes,owned:()=>[...context.TO()],setLit:v=>{lit=v}};
 }

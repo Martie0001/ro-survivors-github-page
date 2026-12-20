@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { ANT_NEST_STAGE, MAYA_PET } from "../ro-survivors-frontend-2026-12-02/standalone-ant-hell.js";
+import { XMAS_STAGE, XMAS_GARM_EGG, XMAS_GARM_PET } from "../ro-survivors-frontend-2026-12-02/standalone-xmas.js";
 
 const bundle = readFileSync(new URL(
   "../ro-survivors-frontend-2026-12-02/build/main-B5fPZH1M.js", import.meta.url,
@@ -22,7 +23,7 @@ const implementations = [
   extract("function Ft(", "function N_("),
   extract("function z_(", "function yb("),
   "function rollEgg(e,l=false,c=1){" + extract(
-    "const h=$n[e.def.id],snakeEgg=", "const m=e.def.boss===",
+    "const h=$n[e.def.id],festivalEgg=", "const m=e.def.boss===",
   ) + "}",
   "function restoreEggLocks(e){" + extract(
     "for(const i of this.runEggs)", "const t=this.weapons.find",
@@ -35,7 +36,7 @@ function fixture({ standalone = true, roll = 0, pets = {}, world = {} } = {}) {
   let state = { pets: structuredClone(pets) }, randomCalls = 0, writes = 0;
   const drops = [];
   const context = {
-    ...bonuses, MAYA_PET, Fo: [{ id: "another_secret", egg: 9999, secret: true }],
+    ...bonuses, MAYA_PET, XMAS_GARM_EGG, XMAS_GARM_PET, Fo: [{ id: "another_secret", egg: 9999, secret: true }],
     isStandaloneGame: () => standalone,
     ge: () => { randomCalls++; return roll; }, Gn: 0,
     awardStandaloneShadowDyeForKill: () => false,
@@ -220,7 +221,7 @@ function npcFixture({kafra=500, intimacy=910, legacy=false}={}) {
   const data=new Map([[accountKey,JSON.stringify({inventory:[],cards:{},materials:{},unlocks:[],kafra})],[petKey,JSON.stringify({pets:{poring:{intimacy,at:1,...(legacy?{acc:true}:{})}}})]]);
   let failKey=null;
   const ds={getItem:key=>data.get(key)??null,setItem(key,value){if(key===failKey)throw new Error("quota");data.set(key,value)}};
-  const context=vm.createContext({ds,Ir:accountKey,bw:petKey,xa:key=>key,Lw:key=>JSON.parse(ds.getItem(key)),PL:()=>{},Yo:next=>{try{ds.setItem(accountKey,JSON.stringify(next))}catch{}},isStandaloneGame:()=>true,$n:{poring:{acc:123},mastering:{from:"poring"}},Wn:200,gb:750,vw:910,Si:5,D5:250,d:s=>s,S:s=>s,Aa:s=>s});
+  const context=vm.createContext({notifyCloudCheckpoint:()=>{},ds,Ir:accountKey,bw:petKey,xa:key=>key,Lw:key=>JSON.parse(ds.getItem(key)),PL:()=>{},Yo:next=>{try{ds.setItem(accountKey,JSON.stringify(next))}catch{}},isStandaloneGame:()=>true,$n:{poring:{acc:123},mastering:{from:"poring"}},Wn:200,gb:750,vw:910,Si:5,D5:250,d:s=>s,S:s=>s,Aa:s=>s});
   vm.runInContext([extract("function Pt(","function Yo("),extract("function Ln(","function Bc("),extract("function yb(","function Aa("),extract("function saveStandaloneStash(","function refineStandaloneGear(")].join("\n"),context);
   return {context,fail:key=>{failKey=key},account:()=>JSON.parse(ds.getItem(accountKey)),pets:()=>JSON.parse(ds.getItem(petKey))};
 }
@@ -257,4 +258,54 @@ test("evolution respects kill count, loyalty, save failure and retains parent",(
   f.fail("pets");assert.equal(f.context.G_("mastering",{mastering:5}),false);assert.equal(f.pets().pets.mastering,undefined);
   f.fail(null);assert.equal(f.context.G_("mastering",{mastering:5}),true);assert.equal(f.pets().pets.mastering.intimacy,250);assert.equal(f.pets().pets.poring.intimacy,910);
   assert.equal(f.context.G_("mastering",{mastering:5}),false);
+});
+
+const snowFestival = { stageId: XMAS_STAGE, script: { season: true } };
+
+test("Garm drops the Garm Baby egg at the 1% boss rate times the loot multiplier in the Snow Festival", () => {
+  for (const multiplier of [1, 2]) {
+    const hit = fixture({ world: snowFestival, roll: .01 * multiplier - .000001 });
+    assert.equal(hit.eggMap[XMAS_GARM_EGG], "garm");
+    hit.kill("garm", { multiplier });
+    hit.kill("garm", { multiplier });
+    assert.deepEqual(hit.drops, [["egg", 24, 24, 0, XMAS_GARM_EGG, 0]]);
+    assert.equal(hit.randomCalls(), 1);
+    const miss = fixture({ world: snowFestival, roll: .01 * multiplier });
+    miss.kill("garm", { multiplier });
+    assert.deepEqual(miss.drops, []);
+  }
+});
+
+test("only Garm in the local Snow Festival can drop the Garm Baby egg", () => {
+  for (const [world, id, options] of [
+    [snowFestival, "garm_baby", { boss: null }], [snowFestival, "garm_pup", { boss: null }],
+    [snowFestival, "knight_of_windstorm"], [{ stageId: "louyang", script: { season: true } }, "garm"],
+    [{ stageId: "prontera", script: {} }, "garm"], [{ ...snowFestival, localStageLoot: false }, "garm"],
+    [snowFestival, "garm", { blocked: true }],
+  ]) {
+    const f = fixture({ world });
+    f.kill(id, options);
+    assert.equal(f.randomCalls(), 0, `${world.stageId}/${id}`);
+    assert.deepEqual(f.drops, []);
+  }
+  // Evil Snake Lord's egg stays in the Lantern Festival.
+  const snake = fixture({ world: snowFestival }); snake.kill("dark_snake_lord");
+  assert.deepEqual(snake.drops, []);
+  assert.equal(fixture({ standalone: false }).eggMap[XMAS_GARM_EGG], undefined);
+  assert.equal(XMAS_GARM_PET.petName, "Garm Baby");
+});
+
+test("a Garm Baby egg hatches once and an owned Garm Baby never drops another", () => {
+  const f = fixture({ world: snowFestival });
+  f.settle([XMAS_GARM_EGG]);
+  assert.equal(f.state().pets.garm.intimacy, 250);
+  const owned = fixture({ world: snowFestival, pets: f.state().pets });
+  owned.kill("garm");
+  assert.equal(owned.randomCalls(), 0);
+  owned.settle([XMAS_GARM_EGG]);
+  assert.deepEqual(JSON.parse(JSON.stringify(owned.state())), JSON.parse(JSON.stringify(f.state())));
+  const resumed = fixture({ world: snowFestival });
+  resumed.restore([XMAS_GARM_EGG], []);
+  resumed.kill("garm");
+  assert.deepEqual(resumed.drops, []);
 });
