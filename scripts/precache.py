@@ -73,7 +73,7 @@ def manifest_hash(path):
         return 2**32 - 1
 
     # JS enumerates array-index keys first and leaves other keys in input order.
-    manifest = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=lambda pairs: dict(sorted(pairs, key=key_order)))
+    manifest = json.loads(path.read_text(), object_pairs_hook=lambda pairs: dict(sorted(pairs, key=key_order)))
     body = json.dumps(manifest, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
@@ -86,7 +86,7 @@ def startup_manifest(root):
             raise TemplateError("Missing startup-packs.json. Run npm run build:startup.")
         return []
     try:
-        data = json.loads(index.read_text(encoding="utf-8"))
+        data = json.loads(index.read_text())
     except ValueError as error:
         raise TemplateError("Invalid startup-packs.json") from error
     if not isinstance(data, dict) or data.get("version") not in (1, 2):
@@ -136,7 +136,7 @@ def release_version(root):
     if not path.is_file():
         return ""
     try:
-        version = json.loads(path.read_text(encoding="utf-8")).get("version")
+        version = json.loads(path.read_text()).get("version")
     except (ValueError, AttributeError) as error:
         raise TemplateError(f"release.json is not a valid release: {error}") from error
     return version.strip() if isinstance(version, str) else ""
@@ -153,7 +153,7 @@ def check_template(source):
 def render(root):
     """Return root/sw.js with its shell manifest, shell identity, asset revision and release version filled in."""
     root = Path(root)
-    source = (root / "sw.js").read_text(encoding="utf-8")
+    source = (root / "sw.js").read_text()
     check_template(source)
     entries, shell = shell_manifest(root)
     entries.extend(startup_manifest(root))
@@ -184,7 +184,7 @@ def main():
     parser.add_argument("--root", type=Path, required=True, help="game folder that holds sw.js")
     args = parser.parse_args()
     try:
-        sys.stdout.buffer.write(render(args.root).encode("utf-8"))
+        sys.stdout.write(render(args.root))
     except (TemplateError, OSError) as error:
         print(f"Cannot generate sw.js: {error}", file=sys.stderr)
         return 1

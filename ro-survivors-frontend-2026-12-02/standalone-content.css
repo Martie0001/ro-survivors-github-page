@@ -41,33 +41,6 @@
 .standalone-collection .sc-item-row--text {
   grid-template-columns: minmax(0, 1fr) auto;
 }
-.standalone-collection [data-sc-entry][hidden],
-.standalone-collection [data-sc-empty][hidden] {
-  display: none !important;
-}
-.standalone-collection .sc-sort {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.standalone-collection .sc-sort select {
-  min-height: 36px;
-  max-width: 100%;
-  font: inherit;
-  font-size: max(16px, 1em);
-}
-.standalone-collection [data-sc-custom-quantity] {
-  box-sizing: border-box;
-  width: 72px;
-  min-height: 36px;
-  font: inherit;
-  font-size: max(16px, 1em);
-}
-.standalone-collection li { overflow-wrap: anywhere; }
-.standalone-collection .sc-count {
-  margin: 6px 0;
-}
 
 .standalone-collection .sc-item-row .cand-info {
   min-width: 0;
@@ -79,15 +52,6 @@
   white-space: normal;
 }
 
-.standalone-collection .sc-item-row .sc-bonuses {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.35;
-}
-.standalone-collection .sc-item-row .sc-score {
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
 .standalone-collection .sc-item-row .ore-buy {
   grid-column: auto;
   min-width: 0;
@@ -488,7 +452,7 @@ body:not(.in-standalone-party-battle) #hud.has-battle-controls #speed-btn { disp
   background: #24418e;
   border-color: #172c64;
 }
-#battle-controls .battle-control.active:not([data-battle-control="speed"]):not([data-battle-control="enemySpeed"]) .battle-control-check {
+#battle-controls .battle-control.active:not([data-battle-control="speed"]) .battle-control-check {
   display: block;
 }
 #battle-controls .battle-control:focus-visible {

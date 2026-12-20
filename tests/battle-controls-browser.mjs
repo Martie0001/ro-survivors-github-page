@@ -146,12 +146,6 @@ try {
   assert.equal(await control("speed").getAttribute("aria-label"), "戰鬥加速 2×");
   assert.equal(await control("speed").locator(".battle-control-label").textContent(), "2×");
 
-  for (const expected of [1.5,1.75,2,3,4,5,1]) {
-    await control("enemySpeed").click();
-    assert.equal(await page.evaluate(()=>window.__battleTest.world().difficulty.speed),expected);
-    assert.equal(await control("enemySpeed").getAttribute("aria-label"),`敵速 ${expected}×`);
-  }
-  await control("enemySpeed").click();
   await control("autoPick").click();
   await control("autoChest").click();
   const auto = await page.evaluate(async () => {
@@ -171,12 +165,10 @@ try {
   });
   assert.equal(auto.pick, true);
   assert.equal(auto.chest, true);
-  assert.equal(auto.saved.difficulty.speed,1.5);
   assert.equal(auto.saved.autoPick, 1);
   assert.equal(auto.saved.autoChest, 1);
   await page.evaluate(saved => window.__battleTest.start(saved), auto.saved);
   assert.equal(await page.evaluate(() => window.__battleTest.speed()), 2);
-  assert.equal(await page.evaluate(()=>window.__battleTest.world().difficulty.speed),1.5);
   assert.equal(await control("autoPick").getAttribute("aria-pressed"), "true");
   assert.equal(await control("autoChest").getAttribute("aria-pressed"), "true");
   await control("autoPick").click();

@@ -1,7 +1,3 @@
-import { validStandaloneStageRecords } from "./standalone-content.js";
-import { validStandalonePresets } from "./standalone-content.js";
-import { installSnapshotUI } from "./snapshot-ui.js";
-import { STANDALONE_TOWER_RESUME_WINDOW } from "./standalone-tower.js";
 import {maxFileBytes} from "./save-code.js";
 import {showCopyCode, showPasteCode} from "./save-code-ui.js";
 import {saveHistory} from "./save-history.js";
@@ -65,24 +61,7 @@ function validAccount(account) {
     account[key] === undefined || isNumberMap(account[key]))
     && ["kafra", "dust"].every(key => account[key] === undefined || Number.isFinite(account[key]))
     && (account.inventory === undefined || Array.isArray(account.inventory) && account.inventory.every(validGear))
-    && (account.unlocks === undefined || Array.isArray(account.unlocks))
-    && (account.standalonePresets === undefined || validStandalonePresets(account.standalonePresets))
-    && (account.standalonePetAccessories === undefined || (
-      Array.isArray(account.standalonePetAccessories)
-      && account.standalonePetAccessories.every(id => typeof id === "string" && /^[a-z0-9_]{1,80}$/.test(id) && !unsafeKeys.has(id))
-      && new Set(account.standalonePetAccessories).size === account.standalonePetAccessories.length
-    ))
-    && (account.standaloneFestivalCosmetics === undefined || (
-      Array.isArray(account.standaloneFestivalCosmetics)
-      && account.standaloneFestivalCosmetics.every(id => isCount(id) && id > 0)
-      && new Set(account.standaloneFestivalCosmetics).size === account.standaloneFestivalCosmetics.length
-    ))
-    && (account.standaloneArenaMail === undefined || (
-      isRecord(account.standaloneArenaMail)
-      && isCount(account.standaloneArenaMail.at)
-      && ["read", "claimed", "deleted"].every(key => typeof account.standaloneArenaMail[key] === "boolean")
-      && (!account.standaloneArenaMail.deleted || account.standaloneArenaMail.claimed)
-    ));
+    && (account.unlocks === undefined || Array.isArray(account.unlocks));
 }
 
 function validCharacter(character, rules) {
@@ -96,7 +75,6 @@ function validCharacter(character, rules) {
     && isRecord(character.look) && ["m", "f"].includes(character.look.gender)
     && ["hair", "hairColor", "cloth"].every(key => isCount(character.look[key]))
     && isRecord(character.record)
-    && (character.record.standaloneStages === undefined || validStandaloneStageRecords(character.record.standaloneStages))
     && (character.equipped === undefined || isRecord(character.equipped))
     && (character.stagesCleared === undefined || Array.isArray(character.stagesCleared))
     && validAccount(character);
@@ -117,39 +95,7 @@ function validRun(run, isStage) {
     && ["runEggs", "mvpsKilled", "runJewels", "runBalls"].every(key => run[key] === undefined || Array.isArray(run[key]));
 }
 
-// Summarize both directions using the same saved data, including account-wide
-// additions and the tower checkpoint stored inside the character record.
-export function describeStandaloneSave(data, now = Date.now()) {
-  const characters = data[charactersKey] ?? [], account = data[accountKey];
-  const inventory = account?.inventory ?? characters.flatMap(character => character.inventory ?? []);
-  const cardStores = account?.cards ? [account.cards] : characters.map(character => character.cards ?? {});
-  const towerRuns = characters.filter(character => {
-    const s = character.standaloneTower?.session;
-    return s?.mode === "score" && ["active", "suspended"].includes(s.status) && !s.resumed &&
-      !!s.checkpoint && isCount(s.saved) && now - s.saved <= STANDALONE_TOWER_RESUME_WINDOW;
-  }).length;
-  const mail = account?.standaloneArenaMail;
-  return {
-    inventory, characters: characters.length,
-    runs: characters.filter(character => data[runPrefix + character.id]).length,
-    towerRuns,
-    recordedStages: characters.reduce((sum, character) => {
-      const records = character.record?.standaloneStages;
-      return sum + (validStandaloneStageRecords(records) ? Object.keys(records).length : 0);
-    }, 0),
-    cards: cardStores.flatMap(Object.values).reduce((total, amount) => total + amount, 0),
-    socketedCards: inventory.reduce((total, item) => total + (item.cards ?? []).filter(Boolean).length, 0),
-    pets: Object.keys(data[petsKey]?.pets ?? {}).length,
-    cosmetics: new Set([...(data[cosmeticsKey]?.owned ?? []), ...(account?.standaloneFestivalCosmetics ?? [])]).size,
-    presets: Object.values(account?.standalonePresets ?? {}).reduce((sum, rows) => sum + rows.length, 0),
-    pendingMail: mail && !mail.deleted && !mail.claimed ? 1 : 0,
-    kafra: account?.kafra ?? 0,
-    jewels: Object.values(account?.jewels ?? {}).reduce((sum, count) => sum + count, 0),
-    towerBest: Math.max(0, ...characters.map(c => isCount(c.endless?.best) ? c.endless.best : 0)),
-  };
-}
-
-export function readSave(text, rules) {
+function readSave(text, rules) {
   const save = JSON.parse(text.replace(/^\uFEFF/, ""), (key, value) => {
     if (unsafeKeys.has(key)) throw new Error("Invalid save key");
     return value;
@@ -183,31 +129,20 @@ export function readSave(text, rules) {
   return save;
 }
 
-// Keep the original account, characters and run checkpoints together when a
-// quota/security failure interrupts an import. A no-op storage write is also
-// treated as a failure; callers must not announce an incomplete import.
 function replaceProgress(storage, previous, data) {
   const prefix = savePrefix();
   const next = new Map(Object.entries(data).map(([key, value]) => [key, JSON.stringify(value)]));
   const changedKeys = new Set([...previous.keys(), ...next.keys()].filter(key => previous.get(key) !== next.get(key)));
-  const write = (key, value) => {
-    if (value === null) storage.removeItem(prefix + key);
-    else storage.setItem(prefix + key, value);
-    if (storage.getItem(prefix + key) !== value) throw new Error("Save storage verification failed");
-  };
   try {
-    for (const key of changedKeys) write(key, null);
-    for (const key of changedKeys) if (next.has(key)) write(key, next.get(key));
-  } catch (cause) {
-    let rollbackFailed = false;
+    for (const key of changedKeys) storage.removeItem(prefix + key);
     for (const key of changedKeys) {
-      try {
-        const original = previous.get(key) ?? null;
-        if (storage.getItem(prefix + key) !== original) write(key, original);
-      } catch { rollbackFailed = true; }
+      if (next.has(key)) storage.setItem(prefix + key, next.get(key));
     }
-    const error = new Error("Save import failed", { cause });
-    error.rollbackFailed = rollbackFailed;
+  } catch (error) {
+    for (const key of changedKeys) storage.removeItem(prefix + key);
+    for (const key of changedKeys) {
+      if (previous.has(key)) storage.setItem(prefix + key, previous.get(key));
+    }
     throw error;
   }
 }
@@ -232,8 +167,6 @@ function download(link) {
     trigger.remove();
   }
 }
-
-export { replaceProgress as replaceStandaloneProgress };
 
 export function installSaveTransfer({translate, dialog, describeCharacter, describeEquipment, refresh, setPlayBlocked, checkpointRun, friendGame, ...rules}) {
   const actions = document.getElementById("save-transfer-actions");
@@ -485,7 +418,7 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
 
   function preview(save, exporting, restoring = false) {
     const characters = save.data[charactersKey];
-    const stats = describeStandaloneSave(save.data);
+    const runs = characters.filter(character => save.data[runPrefix + character.id]).length;
     const confirm = exporting ? {
       label: translate("Descargar JSON", "Download JSON", "下載 JSON", "Baixar JSON", "JSON をダウンロード"),
       primary: true,
@@ -520,58 +453,59 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
     const count = document.createElement("p");
     const counts = [
       [translate("Personajes", "Characters", "角色", "Personagens", "キャラクター"), characters.length],
-      [translate("Partidas en curso", "Suspended runs", "未完成的關卡", "Partidas em andamento", "中断中のプレイ"), stats.runs],
-      [translate("Torre suspendida", "Suspended tower runs", "無盡塔續玩", "Torre suspensa", "中断中の塔"), stats.towerRuns],
-      [translate("Registros de etapas", "Stage records", "個人關卡紀錄", "Registros de fases", "ステージ記録"), stats.recordedStages],
+      [translate("Partidas en curso", "Suspended runs", "未完成的關卡", "Partidas em andamento", "中断中のプレイ"), runs],
     ];
     count.textContent = counts.map(([label, total]) => `${label} ${total}`).join(" · ");
     body.appendChild(count);
 
     const sorted = [...characters].sort((left, right) => left.slot - right.slot);
-    const inventory = stats.inventory;
+    const account = save.data[accountKey];
+    const inventory = account?.inventory ?? sorted.flatMap(character => character.inventory ?? []);
+    const cardStores = account?.cards ? [account.cards] : sorted.map(character => character.cards ?? {});
+    const cardCount = cardStores.flatMap(Object.values).reduce((total, amount) => total + amount, 0);
     const overview = document.createElement("p");
-    overview.className = "save-preview-overview";
     overview.textContent = [
       [translate("Piezas de equipo", "Gear pieces", "裝備", "Peças de equipamento", "装備"), inventory.length],
-      [translate("Cartas", "Cards", "卡片", "Cartas", "カード"), stats.cards],
-      [translate("Cartas equipadas", "Socketed cards", "已鑲嵌卡片", "Cartas equipadas", "装着カード"), stats.socketedCards],
-      [translate("Mascotas", "Pets", "寵物", "Pets", "ペット"), stats.pets],
-      [translate("Cosméticos", "Cosmetics", "外觀", "Cosméticos", "外見"), stats.cosmetics],
-      [translate("Presets", "Presets", "配裝", "Predefinições", "プリセット"), stats.presets],
-      [translate("Correo pendiente", "Pending reward mail", "待領獎勵郵件", "Correio pendente", "未受取報酬"), stats.pendingMail],
-      [translate("Puntos Kafra", "Kafra Points", "卡普拉點數", "Pontos Kafra", "カプラポイント"), stats.kafra],
-      [translate("Gemas", "Jewels", "寶石", "Gemas", "宝石"), stats.jewels],
-      [translate("Mejor piso", "Highest tower floor", "最高塔樓層", "Melhor andar", "最高階"), stats.towerBest],
-    ].map(([label, total]) => `${label} ${total.toLocaleString()}`).join(" · ");
+      [translate("Cartas", "Cards", "卡片", "Cartas", "カード"), cardCount],
+      [translate("Mascotas", "Pets", "寵物", "Pets", "ペット"), Object.keys(save.data[petsKey]?.pets ?? {}).length],
+      [translate("Cosméticos", "Cosmetics", "外觀", "Cosméticos", "外見"), save.data[cosmeticsKey]?.owned?.length ?? 0],
+    ].map(([label, total]) => `${label} ${total}`).join(" · ");
     body.appendChild(overview);
-    const entries = document.createElement("div");
-    entries.className = "save-preview-characters";
-    for (const [index, character] of sorted.entries()) {
-      const details = document.createElement("details");
-      details.open = index === 0;
-      const heading = document.createElement("summary");
-      heading.textContent = `${character.name} · ${describeCharacter(character)} · Base Lv ${character.level ?? 1} · Job Lv ${character.jobLevel ?? 1}`;
-      details.appendChild(heading);
-      const records = character.record?.standaloneStages;
-      if (validStandaloneStageRecords(records) && Object.keys(records).length) {
-        const recordSummary = document.createElement("p");
-        recordSummary.textContent = translate("Registros de etapas", "Stage records", "個人關卡紀錄", "Registros de fases", "ステージ記録") + " · " + Object.keys(records).length;
-        details.appendChild(recordSummary);
+
+    if (exporting) {
+      const entries = document.createElement("div");
+      entries.className = "save-preview-characters";
+      for (const [index, character] of sorted.entries()) {
+        const details = document.createElement("details");
+        details.open = index === 0;
+        const heading = document.createElement("summary");
+        heading.textContent = `${character.name} · ${describeCharacter(character)} · Base Lv ${character.level ?? 1} · Job Lv ${character.jobLevel ?? 1}`;
+        details.appendChild(heading);
+        const equipped = describeEquipment(character, inventory);
+        const itemList = document.createElement("ul");
+        for (const text of equipped.length ? equipped : [
+          translate("Sin equipo puesto", "No equipment worn", "未穿戴裝備", "Sem equipamento equipado", "装備なし"),
+        ]) {
+          const item = document.createElement("li");
+          item.textContent = text;
+          itemList.appendChild(item);
+        }
+        details.appendChild(itemList);
+        entries.appendChild(details);
       }
-      const equipped = describeEquipment(character, inventory);
-      const itemList = document.createElement("ul");
-      for (const text of equipped.length ? equipped : [
-        translate("Sin equipo puesto", "No equipment worn", "未穿戴裝備", "Sem equipamento equipado", "装備なし"),
-      ]) {
-        const item = document.createElement("li");
-        item.textContent = text;
-        itemList.appendChild(item);
-      }
-      details.appendChild(itemList);
-      entries.appendChild(details);
+      body.appendChild(entries);
+      return;
     }
-    body.appendChild(entries);
-    if (exporting) return;
+
+    if (characters.length) {
+      const list = document.createElement("ul");
+      for (const character of sorted) {
+        const row = document.createElement("li");
+        row.textContent = `${character.name} · ${describeCharacter(character)} · Lv ${character.level ?? 1}`;
+        list.appendChild(row);
+      }
+      body.appendChild(list);
+    }
     const note = document.createElement("p");
     note.className = "save-warning";
     note.textContent = translate(
@@ -592,11 +526,6 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
     pasteButton.textContent = translate("Pegar código", "Paste save code", "貼上存檔碼", "Colar código", "コードを貼り付け");
   }
 
-  installSnapshotUI({actions,isSelecting,
-    read:()=>makeSave(readProgress(localStorage)),
-    validate:save=>{const text=JSON.stringify(save);if(new Blob([text]).size>maxFileBytes)throw Error("Save too large");return readSave(text,rules);},
-    restore:save=>{replaceProgress(localStorage,readProgress(localStorage),save.data);refresh();},
-  });
   updateLabels();
   // Capture the old shared data before Auth can select a slot. IndexedDB
   // keeps the first copy even on subsequent visits or concurrent upgrades.

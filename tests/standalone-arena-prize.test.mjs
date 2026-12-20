@@ -50,7 +50,6 @@ function game(storage = memoryStorage(), { standalone = true, prefix = "" } = {}
   return {
     storage,
     grant: (character = { id: "hero" }) => context.grantStandaloneArenaPrize(character),
-    stageGrant: (stash, character = { id: "hero" }) => context.grantStandaloneArenaPrize(character, stash),
     claimed: () => context.specialDungeonPrizeClaimed(),
     account: () => JSON.parse(storage.getItem(prefix + accountKey) ?? "{}"),
     exportSave: () => JSON.parse(JSON.stringify(context.makeSave(context.readProgress(storage)))),
@@ -107,27 +106,6 @@ test("the claimed state travels with save export and import", () => {
   source.importSave(unclaimed);
   assert.equal(source.claimed(), false);
   assert.equal(source.grant(), "sent");
-});
-
-test("direct reward can be staged in the settlement without a second storage write", () => {
-  const g = game(), stash = {cards:{},unlocks:[]}, character = {id:"hero"};
-  assert.equal(g.stageGrant(stash,character),"sent");
-  assert.equal(g.stageGrant(stash,character),"had");
-  assert.equal(stash.cards[94147],1);
-  assert.deepEqual(g.account(),{});
-  assert.equal(character.cards[94147],1);
-});
-
-test("legacy claimed and pending mailbox rewards migrate without duplication", () => {
-  for (const claimed of [false,true]) {
-    const mail = {at:1,read:claimed,claimed,deleted:false};
-    const g = game(memoryStorage({[accountKey]:JSON.stringify({cards:claimed?{94147:1}:{},unlocks:[],standaloneArenaMail:mail})}));
-    assert.equal(g.grant(),claimed?"had":"sent");
-    assert.equal(g.account().cards[94147],1);
-    assert.equal(g.account().standaloneArenaMail.claimed,true);
-    assert.equal(g.grant(),"had");
-    assert.equal(g.account().cards[94147],1);
-  }
 });
 
 test("export and import only touch the selected player's logical save keys", () => {

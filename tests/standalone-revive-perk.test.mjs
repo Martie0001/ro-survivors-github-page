@@ -18,7 +18,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 
 // The shipped perk catalog and purchase/loadout functions, run verbatim against a stub account.
 function chronicler(points, account = { perks: {}, perksOff: [] }) {
-  const context = { iC: () => points, wa: () => account, ad() { return true; } };
+  const context = { iC: () => points, wa: () => account, ad() {} };
   vm.createContext(context);
   vm.runInContext([
     slice("const Bi=[", "function Yu("),

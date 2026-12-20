@@ -11,31 +11,6 @@ export const extraEnemySpawnFactor = (speed, extended = true) => extended ? Math
 export const battleStepBudget = (pace, extended = true) => extended && pace > 3 ? Math.ceil(3 * pace) : soloSpeedPolicy.originalStepBudget;
 const COMPACT_KEY = "ro-survivors:battle-compact-drops";
 const AUTO_OPEN_KEY = "ro-survivors:battle-auto-open";
-const DEFAULTS_KEY = "ro-survivors:battle-auto-defaults";
-const normalizeDefaults = value => ({ autoPick: value?.autoPick === true, autoChest: value?.autoChest === true });
-
-export function readBattleDefaults(storage) {
-  try { return normalizeDefaults(JSON.parse((storage ?? globalThis.localStorage)?.getItem(DEFAULTS_KEY) ?? "null")); }
-  catch { return normalizeDefaults(null); }
-}
-
-export function writeBattleDefaults(defaults, storage) {
-  try {
-    const target = storage ?? globalThis.localStorage;
-    if (!target) return false;
-    target.setItem(DEFAULTS_KEY, JSON.stringify(normalizeDefaults(defaults)));
-    return true;
-  } catch { return false; }
-}
-
-// A player's explicit preferences only seed fresh eligible local runs.
-// Resumed snapshots and in-run toggles retain their own decisions.
-export function applyBattleDefaults(game, { enabled, resume = false, replay = false, storage } = {}) {
-  if (!enabled || resume || replay || !game || game.endless || game.isStory || game.coop) return false;
-  Object.assign(game, readBattleDefaults(storage));
-  return true;
-}
-
 const AUTO_SELL_KEY = "ro-survivors:battle-auto-sell";
 const icon = paths => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 const ICONS = {
