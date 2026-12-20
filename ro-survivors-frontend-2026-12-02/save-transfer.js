@@ -1,3 +1,4 @@
+import { installSnapshotUI } from "./snapshot-ui.js";
 import {maxFileBytes} from "./save-code.js";
 import {showCopyCode, showPasteCode} from "./save-code-ui.js";
 import {saveHistory} from "./save-history.js";
@@ -526,6 +527,11 @@ export function installSaveTransfer({translate, dialog, describeCharacter, descr
     pasteButton.textContent = translate("Pegar código", "Paste save code", "貼上存檔碼", "Colar código", "コードを貼り付け");
   }
 
+  installSnapshotUI({actions,isSelecting,
+    read:()=>makeSave(readProgress(localStorage)),
+    validate:save=>{const text=JSON.stringify(save);if(new Blob([text]).size>maxFileBytes)throw Error("Save too large");return readSave(text,rules);},
+    restore:save=>{replaceProgress(localStorage,readProgress(localStorage),save.data);refresh();},
+  });
   updateLabels();
   // Capture the old shared data before Auth can select a slot. IndexedDB
   // keeps the first copy even on subsequent visits or concurrent upgrades.

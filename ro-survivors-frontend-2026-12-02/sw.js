@@ -84,7 +84,17 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('message', (e) => {
   const d = e.data;
   if (d === 'skip-waiting') self.skipWaiting();
-  else if (d && d.t === 'release?') e.ports[0]?.postMessage({ t: 'release', release: RELEASE });
+  else if (d && d.t === 'release?') {
+    const reply = { t: 'release', release: RELEASE, shell: SHELL };
+    if (!d.checkClients) e.ports[0]?.postMessage(reply);
+    else e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clients => {
+      const otherGameClients = clients.filter(client => {
+        const url = new URL(client.url);
+        return url.origin === SCOPE.origin && (url.pathname === SCOPE.pathname || url.pathname === SCOPE.pathname + 'index.html');
+      }).length;
+      e.ports[0]?.postMessage({ ...reply, otherGameClients });
+    }));
+  }
 });
 
 // ignoreVary: el servidor puede mandar "Vary: Origin" y los módulos JS/CSS se piden con cabecera Origin
@@ -145,12 +155,12 @@ async function networkFirst(req, cacheName) {
   try {
     const res = await fetch(req, { cache: 'no-store' });
     if (res.status !== 200 || !await matchesHash(res, MANIFEST_HASH)) {
-      return (await cached(cache, req, { ignoreVary: true })) || res;
+      return (await cached(cache, req, { ignoreVary: true, ignoreSearch: true })) || res;
     }
     store(cache, req, res.clone());
     return res;
   } catch (err) {
-    const hit = await cached(cache, req, { ignoreVary: true });
+    const hit = await cached(cache, req, { ignoreVary: true, ignoreSearch: true });
     if (hit) return hit;
     throw err;
   }
@@ -177,6 +187,10 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   if (url.origin !== SCOPE.origin || !url.pathname.startsWith(SCOPE.pathname)) return;
+  if (url.pathname === SCOPE.pathname + 'update.html' || url.pathname === SCOPE.pathname + 'sw.js') {
+    e.respondWith(fetch(req, {cache: 'no-store'}));
+    return;
+  }
 
   // solo la portada es el juego; otras páginas (legal.html) van a la red como cualquier web
   if (req.mode === 'navigate' && (url.pathname === SCOPE.pathname || url.pathname === SCOPE.pathname + 'index.html')) {
