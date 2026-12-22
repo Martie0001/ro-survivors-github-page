@@ -1,4 +1,3 @@
-import { installSnapshotUI } from "./snapshot-ui.js";
 import {isProgressKey, mailKey, validMailState, progressStorage} from "./save-storage.js";
 import {maxFileBytes} from "./save-code.js";
 import {saveHistory} from "./save-history.js";
@@ -202,6 +201,7 @@ function download(link) {
   }
 }
 
+import { installSnapshotUI } from "./snapshot-ui.js";
 export function installSaveTransfer({translate, dialog, describeCharacter, describeEquipment, refresh, setPlayBlocked, checkpointRun, pauseProgressSync, friendGame, ...rules}) {
   const actions = document.getElementById("save-transfer-actions");
   if (!actions) return;

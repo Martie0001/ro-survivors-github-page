@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "policy": "Gameplay follows upstream. The fork keeps only battle speed, enemy speed and the Enroth game-library integration.",
-  "sync": "auto-sync.yml runs a normal three-way git merge with upstream; JavaScript line conflicts are retried token by token (.github/scripts/sync-upstream.mjs). Overlapping edits stop the sync and keep the deployed version.",
+  "sync": "auto-sync.yml runs a normal three-way git merge with upstream; JavaScript line conflicts are retried token by token and index.html is merged without its generated preload hints (.github/scripts/sync-upstream.mjs). Overlapping edits stop the sync and keep the deployed version.",
   "fork": {
     "speed": [
       "ro-survivors-frontend-2026-12-02/fork-speed-policy.js",
