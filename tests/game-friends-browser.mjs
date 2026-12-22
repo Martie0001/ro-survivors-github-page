@@ -6,7 +6,7 @@ import {chromium} from "playwright";
 import {townRealtimeFixture} from "./fixtures/town-realtime.mjs";
 import {createPartyServer} from "../server/party-server.mjs";
 
-import {createGuildWar} from "../server/guild-war.mjs";
+import {createLedger} from "./fixtures/guild-war-ledger.mjs";
 import {encodeGuildPixels,loadGuildEncoder} from "../ro-survivors-frontend-2026-12-02/standalone-guild-emblem-editor.js";
 let warSeed=193,warOffset=0;
 const warEpoch=Date.now();
@@ -21,11 +21,11 @@ const pixels=process.argv.includes("--war") ? encodeGuildPixels(crest,await load
   readFileSync(new URL("../ro-survivors-frontend-2026-12-02/vendor/webp/webp_enc.wasm",import.meta.url)))) : null;
 const war = process.argv.includes("--war") ? {
   pixels,
-  arena:createGuildWar({
+  arena:createLedger({
     owner:{id:"prior",name:"守城旅團",emblem:5,pixels},
     reportProgress:report=>guildDB.reportProgress(report),
     now:()=>600000+Date.now()-warEpoch+warOffset,random:()=>war.potionFixture?0:((warSeed=warSeed*16807%2147483647)/2147483647),
-  }),
+  },true),
   redeem(token){
     const user=guildDB.redeem(token);
     // Keep distinct redeemed seats but group the two clients for the healing round.
@@ -74,6 +74,7 @@ function stateFor(account) {
 }
 
 function answerRpc(name, account, args) {
+  if (name === "ro_mail_list") return {total:0,waiting:0,items:[]};
   if (guildDB && (name.startsWith("ro_guild_") || name.startsWith("ro_whisper_") || name.startsWith("ro_friend_") || name === "ro_town_contact" || name === "ro_town_friend")) {
     return guildDB.rpc(name, account, args);
   }

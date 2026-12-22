@@ -1,10 +1,10 @@
+import {createLedger} from "./fixtures/guild-war-ledger.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdtempSync,rmSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {createHash} from "node:crypto";
-import {createGuildWar} from "../server/guild-war.mjs";
 import {defaults,validRules,currentSlot,nextSlot,castleAt} from "../server/guild-war-settings.mjs";
 import {freshBuild,HOUR} from "../ro-survivors-frontend-2026-12-02/standalone-guild-war-rules.js";
 import {castleBanners} from "../ro-survivors-frontend-2026-12-02/standalone-town-banners.js";
@@ -24,7 +24,7 @@ function change(arena,rules,mode="now",due){
 function battle(t,initial=dual,home=owner){
   const folder=mkdtempSync(join(tmpdir(),"dual-war-"));
   let time=at(20,10);
-  const launch=()=>createGuildWar({file:join(folder,"war.json"),owner:home,initial,now:()=>time});
+  const launch=()=>createLedger({file:join(folder,"war.json"),owner:home,initial,now:()=>time});
   let arena=launch();
   t.after(()=>{arena.close();rmSync(folder,{recursive:true,force:true});});
   return {
@@ -36,7 +36,7 @@ function battle(t,initial=dual,home=owner){
       const seat=arena.join({guild:name,seat:name,name,emblem},{name:"Player",look:{job:"swordsman",gender:"m"}},
         {...freshBuild("swordsman"),skills:["bash","magnum","sword_dance","shield_bash"]},arena.start);
       assert.ok(seat.id,seat.error);
-      arena.control(seat.id,{t:"native",seq:1,life:1,hits:[[0,100,0]]});
+      arena.resolve(seat.id,{t:"native",seq:1,life:1,hits:[[0,100,0]]});
       assert.equal(arena.status().holder,name);
     },
   };
@@ -136,6 +136,25 @@ test("takedown updates both flags between battles, keeps the archived emblem",t=
   assert.deepEqual(state.castles,{left:owner,right:owner});
   assert.equal(game.arena.history.detail(at(21)).winner.pixels,pixels);
   assert.equal(game.go(23).owner.pixels,undefined);
+});
+
+test("castle flags follow the owners' new crests and never undo a capture made meanwhile",t=>{
+  const first="/".repeat(444),second="+".repeat(444),game=battle(t,dual,{...owner,pixels:first});
+  game.go(21);
+  game.go(21,30);
+  const asked=game.arena.castleOwners();
+  assert.deepEqual([...asked.keys()],[owner.id]);
+  game.arena.setEmblems({removals:[],emblems:{[owner.id]:{emblem:7,pixels:second}}},asked);
+  const flag=game.arena.status().castles.left;
+  assert.deepEqual([flag.emblem,flag.pixels],[7,second]);
+  assert.equal(game.arena.history.detail(at(21)).winner.pixels,first,"finished rounds keep their crest");
+  // The reply to an older question arrives after the owner's record changed.
+  game.arena.setEmblems({removals:[],emblems:{[owner.id]:{emblem:3,pixels:null}}},asked);
+  assert.equal(game.arena.status().castles.left.emblem,7);
+  game.arena.setEmblems({removals:[],emblems:{[owner.id]:null}},game.arena.castleOwners());
+  assert.equal(game.arena.status().castles.left.pixels,undefined);
+  assert.throws(()=>game.arena.setEmblems({removals:[],emblems:{[owner.id]:{emblem:99,pixels:null}}},game.arena.castleOwners()));
+  assert.throws(()=>game.arena.setEmblems({removals:["bad"],emblems:{}},game.arena.castleOwners()));
 });
 
 test("public timetable follows queued changes without leaking staff, IDs, combat rules or stale openings",t=>{

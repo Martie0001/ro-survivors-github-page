@@ -1,3 +1,4 @@
+import {knightsHpFactor} from "./standalone-glast-heim.js";
 import {towerSkillSelection} from "./standalone-tower-skills.js";
 import {WAR_JOBS,WAR_CARDS,WAR_ACTIONS,WAR_MONSTERS,WAR_VISUALS,WAR_WEAPONS,WAR_DEFENSE,WAR_TALENTS} from "./standalone-guild-war-catalog.js";
 export {WAR_JOBS,WAR_CARDS,WAR_ACTIONS,WAR_MONSTERS,WAR_WEAPONS,WAR_TALENTS};
@@ -10,7 +11,7 @@ export const WAR_MAP = "prt_throne";
 export const CELL = 32;
 export const CENTER = Object.freeze({id:0,x:70*CELL,y:50*CELL});
 export const HALL = Object.freeze({x0:50*CELL,x1:90*CELL-1,y0:15*CELL,y1:100*CELL-1});
-export const WAR_PROTOCOL = 10;
+export const WAR_PROTOCOL = 11;
 // Siege stats are independent of expedition difficulty and the shared loot pool.
 export const WAR_GUARDIANS = Object.freeze({
   orc_hero:{name:"獸人英雄",hp:48000,damage:75,speed:96},
@@ -99,7 +100,9 @@ export function warAppearance(job, look, {weapon:weaponIndex,offhand}) {
   if(offhand!==undefined){
     equip.weapon=issued.id;
     equip.offhand=WAR_WEAPONS[offhand].id;
-  }else if(!issued.twoHanded)equip.shield=WAR_VISUALS.shield.includes(source.shield) ? source.shield : 2101;
+  }else if(!issued.twoHanded && look.hideShield!==true){
+    equip.shield=WAR_VISUALS.shield.includes(source.shield) ? source.shield : 2101;
+  }
   for(const slot of ["headTop","headMid","headLow"]) {
     if(WAR_VISUALS.headgear.includes(source[slot]))equip[slot]=source[slot];
   }
@@ -141,10 +144,10 @@ export function skillFits(id,weapon,offhand){
   const action=WAR_ACTIONS[id],w=WAR_WEAPONS[weapon];
   return !(action.shield&&(w.twoHanded||offhand!==undefined))&&(!action.weapons||action.weapons.includes(w.id));
 }
-export function equipOffhand(build,slot,index){
+export function equipOffhand(build,slot,index,catalog=WAR_CARDS){
   if(slot!=="shield"){
     delete build.gear.shield;
-    build.cards=build.cards.filter(id=>WAR_CARDS[id].slot!=="shield");
+    build.cards=build.cards.filter(id=>catalog[id].slot!=="shield");
   }
   if(slot==="offhand"){
     build.gear.offhand=index;
@@ -155,10 +158,10 @@ export function equipOffhand(build,slot,index){
     if(slot==="shield")build.gear.shield=index;
   }
 }
-export function equipWeapon(build,weapon){
+export function equipWeapon(build,weapon,catalog=WAR_CARDS){
   build.gear.weapon=weapon;
-  if(WAR_WEAPONS[weapon].twoHanded)equipOffhand(build,null);
-  else if(!WAR_WEAPONS[weapon].offhand||build.gear.offhand===undefined)equipOffhand(build,"shield",build.gear.shield??0);
+  if(WAR_WEAPONS[weapon].twoHanded)equipOffhand(build,null,undefined,catalog);
+  else if(!WAR_WEAPONS[weapon].offhand||build.gear.offhand===undefined)equipOffhand(build,"shield",build.gear.shield??0,catalog);
 }
 export function freshBuild(job) {
   const def=WAR_JOBS[job], weapon=Object.values(WAR_WEAPONS).findIndex(w=>w.id===def.weapon);
@@ -228,7 +231,7 @@ export function warSkillSelection(job,build,gender){
   return towerSkillSelection(warSkillPool(job,build,gender),starts,build.skills,WAR_JOBS[job].limit);
 }
 // Only manual choices cross the wire. The server always derives the fixed slots.
-export function warDraft(job, input, gender) {
+export function warDraft(job, input, gender, catalog=WAR_CARDS) {
   if (!Object.hasOwn(WAR_JOBS,job) || !input || Object.keys(input).some(k=>!["skills","gear","cards","offhandCards","accessory2Cards","talents","spec","advancedJob","secondarySpec"].includes(k))) return null;
   const {skills,gear,cards,offhandCards,accessory2Cards,talents,spec,advancedJob,secondarySpec}=input, def=WAR_JOBS[job];
   if(!validWarTalents(job,talents,spec,gender,input))return null;
@@ -244,14 +247,14 @@ export function warDraft(job, input, gender) {
     if(!slots[key]){
       if(ids!==undefined)return null;
     }else if(!Array.isArray(ids)||ids.length>slots[key][1]||
-      ids.some(id=>!Number.isSafeInteger(id)||WAR_CARDS[id]?.slot!==cardType(key)))return null;
+      ids.some(id=>!Number.isSafeInteger(id)||catalog[id]?.slot!==cardType(key)))return null;
   }
   const all=warCards(input);
   if(all.length>cardCapacity(slots)||new Set(all).size!==all.length)return null;
   const counts={};
   for(const id of cards){
-    if(!Number.isSafeInteger(id)||!Object.hasOwn(WAR_CARDS,id))return null;
-    const key=WAR_CARDS[id].slot;
+    if(!Number.isSafeInteger(id)||!Object.hasOwn(catalog,id))return null;
+    const key=catalog[id].slot;
     counts[key]=(counts[key]??0)+1;
     if(!slots[key]||counts[key]>slots[key][1])return null;
   }
@@ -259,25 +262,25 @@ export function warDraft(job, input, gender) {
     cards:[...cards],accessory2Cards:[...accessory2Cards],...slots.offhand?{offhandCards:[...offhandCards]}:{},talents:Object.fromEntries(Object.entries(talents).sort()),spec,
     ...advancedJob?{advancedJob}:{},...secondarySpec!=null?{secondarySpec}:{}};
 }
-export function warBuild(job,input,gender) {
-  const build=warDraft(job,input,gender);
+export function warBuild(job,input,gender,catalog=WAR_CARDS) {
+  const build=warDraft(job,input,gender,catalog);
   if(!build)return null;
   build.cards.sort((a,b)=>a-b);
   build.offhandCards?.sort((a,b)=>a-b);
   build.accessory2Cards.sort((a,b)=>a-b);
   return build;
 }
-export function warStats(job,build) {
+export function warStats(job,build,catalog=WAR_CARDS) {
   const s={};
   const add = values=>{for (const [key,n] of Object.entries(values)) s[key]=(s[key]??0)+n;};
   for (const [slot,variant] of Object.entries(build.gear)) add(STANDARD[slot==="offhand"?"weapon":slot][variant][2]);
-  for (const id of warCards(build)) add(WAR_CARDS[id].stats);
+  for (const id of warCards(build)) add(catalog[id].stats);
   if (s.rideword && ["acolyte","priest","monk"].includes(job)) add({int:1,armor:1});
   for(const [id,rank] of Object.entries(build.talents)){
     const hp=WAR_TALENTS[id].hp?.[rank-1];
     if(hp)add({maxHp:hp[0],maxHpPct:hp[1]});
   }
-  const mhp=Math.round((1000+(s.maxHp??0)+12*(s.vit??0))*(1+(s.maxHpPct??0)+(s.alarmHp??0)));
+  const mhp=Math.round((1000+(s.maxHp??0)+12*(s.vit??0))*(1+(s.maxHpPct??0)+(s.alarmHp??0))*knightsHpFactor(s));
   return {...s,mhp,attack:100+(s.power??0)+2*(s.str??0)+2*(s.dex??0),
     speed:180*(1+(s.speedMult??0)+.01*(s.agi??0)),magic:1+(s.matk??0)/100+(s.timeholderMatk??0)+.02*(s.int??0),
     haste:1+(s.haste??0)+.01*(s.agi??0)};

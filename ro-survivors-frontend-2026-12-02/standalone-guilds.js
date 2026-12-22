@@ -8,7 +8,8 @@ const errors = {
   denied:"你沒有這項權限。", changed:"會籍或邀請已變更，請確認最新名單。",
   invalid:"請檢查字數、特殊字元或重複的職稱。", already_joined:"玩家已加入公會。",
   pending:"已有入會申請或邀請，請查看待處理項目。", missing:"找不到該公會或玩家，請確認名稱或對方是否還在南門。",
-  full:"公會人數已達上限。", name_taken:"這個公會名稱已有人使用，華麗金屬已保留。",
+  full:"公會人數已達上限。", name_taken:"這個公會名稱已有人使用。",
+  name_unchanged:"請輸入與目前不同的公會名稱。", rename_cooldown:"尚未到下次可改名的時間。",
   profile_required:"請先設定玩家 ID。", metal_required:"請先至南門領取華麗金屬。",
   town_required:"請在南門連線後再領取。", transfer_required:"請先移交會長職位。",
   checked_in:"今天已簽到，明天再來吧。", level_max:"公會已達最高等級。",
@@ -19,6 +20,10 @@ const errors = {
 const tabs = {info:"情報", members:"成員", roles:"職位", notice:"公告", research:"研發"};
 const places = {select:"角色選擇", menu:"主選單", town:"普隆德拉南門", plaza:"噴泉廣場",
   battle:"單人遠征", party:"組隊戰鬥", pvp:"對戰中"};
+const lastOnlineFormat = new Intl.DateTimeFormat("zh-TW", {
+  timeZone:"Asia/Taipei", year:"numeric", month:"2-digit", day:"2-digit",
+  hour:"2-digit", minute:"2-digit", hourCycle:"h23",
+});
 const permissions = {invite:"招募及審核",edit:"編輯公告",kick:"移除下級",cast_skill:"施放公會技能"};
 function el(tag, text, cls) {
   const node = document.createElement(tag);
@@ -100,7 +105,7 @@ export function guildCommand(text) {
   return match ? match[1] ?? "" : null;
 }
 
-export function installGuilds({getClient, getPublicClient, getOwner, whispers, ready, openAccount, sendWhisper, game}) {
+export function installGuilds({getClient, getPublicClient, getOwner, whispers, ready, openAccount, sendWhisper, inspectApplicant, game}) {
   const dialog = document.getElementById("game-guild");
   const content = dialog.querySelector("#guild-content");
   const nav = dialog.querySelector("#guild-tabs");
@@ -156,7 +161,7 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
   }
   const chat=whispers.register({
     dialog,content,refresh:()=>load(true),
-    send:(member,value,messageId)=>sendWhisper(guild().member_id,member,value,messageId),
+    send:(member,value,messageId)=>sendWhisper(guild()?.member_id,member,value,messageId),
     badge() {
       const attention=chat.unread() || !!data?.requests.some(r=>r.application===!!guild());
       for (const node of document.querySelectorAll("[data-open-guild]")) node.toggleAttribute("data-unread",attention);
@@ -167,8 +172,28 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
   function findMember(id) {
     return guild()?.members.find(m => m.member_id===id);
   }
+  function applicationContact(peer) {
+    return data?.application_contacts?.find(c=>c.application_id===peer.application_id && c.reviewer_id===peer.reviewer_id);
+  }
+  const applicationInbox=[];
+  function deliverApplication(peer,text,messageId) {
+    const contact=applicationContact(peer);
+    if (contact?.presence?.id!==peer.id) return false;
+    chat.receive(contact,text,messageId);
+    return true;
+  }
   async function receiveWhisper(peer,text,messageId) {
     if (!peer || !ready()) return;
+    if (peer.application_id) {
+      // A first message can arrive before the contact is visible, including
+      // during a write. Wait for a snapshot started after the delivery.
+      if (!deliverApplication(peer,text,messageId)) {
+        applicationInbox.push({peer,text,messageId});
+        if (applicationInbox.length>100) applicationInbox.shift();
+        receive("application");
+      }
+      return;
+    }
     const started=version;
     if (guild()?.member_id!==peer.self || !findMember(peer.member)?.presence) await load();
     if (started!==version || !ready() || guild()?.member_id!==peer.self) return;
@@ -176,6 +201,7 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
     if (member) chat.receive(member,text,messageId);
   }
   function reset({keepTownBadge = false} = {}) {
+    applicationInbox.length=0;
     chat.sync([]);
     const visible = keepTownBadge && town && getOwner() && badge();
     idleBadge = visible ? {owner:getOwner(), value:visible} : undefined;
@@ -211,10 +237,12 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
     if (!getOwner() || !ready()) return;
     if (writing && !afterWrite) { pending = true; return; }
     const read = ++reading;
+    const waiting=applicationInbox.length;
     try {
       const next = await rpc("ro_guild_snapshot");
       if (reading !== read || !ready()) return;
       const switched = guild()?.member_id !== next.guild?.member_id;
+      const leaderChanged = (guild()?.rank===0) !== (next.guild?.rank===0);
       const oldBadge = badge();
       const wasRecruitable = canReceiveInvites(), couldInvite = rights()?.invite;
       const changed = JSON.stringify(data) !== JSON.stringify(next);
@@ -225,7 +253,9 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
         unread = false;
       }
       data = next;
-      chat.sync(guild()?.members.filter(member=>member.member_id!==guild().member_id) ?? []);
+      const members=guild()?.members.filter(member=>member.member_id!==guild().member_id) ?? [];
+      chat.sync(members.concat(data.application_contacts ?? []));
+      for (const {peer,text,messageId} of applicationInbox.splice(0,waiting)) deliverApplication(peer,text,messageId);
       // A confirmed snapshot, including no membership, supersedes the badge.
       idleBadge = undefined;
       if (town) {
@@ -235,8 +265,8 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
       if (wasRecruitable !== canReceiveInvites() || couldInvite !== rights()?.invite ||
           JSON.stringify(oldBadge) !== JSON.stringify(badge())) town?.refresh();
       if (dialog.open && (force || switched || changed)) {
-        const editing = content.contains(document.activeElement) && !document.activeElement.closest(".guild-directory-header,.guild-directory");
-        if (force || switched || (tab==="research" || !editing) && !content.querySelector("[data-dirty]")) {
+        const editing = content.contains(document.activeElement) && !document.activeElement.closest(".guild-directory-header,.guild-directory,.guild-application,.guild-application-reply");
+        if (force || switched || (tab==="info" && leaderChanged) || (tab==="research" || !editing) && !content.querySelector("[data-dirty]")) {
           render();
         } else {
           // A settlement can arrive while a guild form has unsaved edits.
@@ -278,9 +308,10 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
         after?.();
         message(success);
       } else {
-        message(errors[result] ?? "操作未完成，請重新整理。", true);
+        const reason = action==="create" && result==="name_taken" ? "這個公會名稱已有人使用，華麗金屬已保留。" : errors[result];
+        message(reason ?? "操作未完成，請重新整理。", true);
         const staleListing = action==="apply" && ["full","pending","missing"].includes(result);
-        if (action!=="research" && !staleListing && !["changed","denied","already_joined","checked_in","level_max","level_required"].includes(result)) return;
+        if (action!=="research" && !staleListing && !["changed","denied","already_joined","checked_in","level_max","level_required","rename_cooldown"].includes(result)) return;
       }
       // A concurrent broadcast must not supersede the post-write refresh.
       await load(true,true);
@@ -368,17 +399,85 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
     box.append(choices,submit);
     return box;
   }
+  function appendPlayerName(node, player, self = false) {
+    node.append(el("bdi",player.display_name || player.handle));
+    if (self) node.append("（你）");
+    if (player.display_name) node.append(el("small","ID · "+player.handle,"fr-handle"));
+  }
+  function applicationWhisper(contact) {
+    const talk=button("密語",()=>chat.open(contact));
+    if (contact) talk.dataset.whisper=chat.id(contact);
+    talk.disabled=!contact || (!contact.presence && !chat.has(contact));
+    if (talk.disabled) talk.title=contact ? "對方已離線" : "伺服器尚未開放申請密語";
+    return talk;
+  }
+  async function viewApplicant(contact,trigger) {
+    const started=version;
+    trigger.disabled=true;
+    trigger.textContent="讀取中";
+    let gear;
+    try {
+      gear=await inspectApplicant(contact);
+    } catch { /* A changed application or lease can reject the request. */ }
+    if (started!==version || !dialog.open || !trigger.isConnected) return;
+    trigger.disabled=false;
+    trigger.textContent="查看";
+    if (writing || dialog.classList.contains("in-whisper")) return;
+    const live=applicationContact(contact)?.presence;
+    if (!gear || !ready() || live?.id!==contact.presence.id || gear.name!==live.name) {
+      message("無法取得裝備，請確認對方仍在線且申請尚未結束。",true);
+      void load(true);
+      return;
+    }
+    const scroll=content.scrollTop;
+    dialog.close();
+    game.inspect(gear.name,gear.look,gear.profile,()=>{
+      if (started!==version || !ready() || dialog.open || !guild()) return;
+      open();
+      tab="members";
+      render();
+      content.scrollTop=scroll;
+    });
+  }
   function requests() {
     if (!data.requests.length) return;
     content.append(el("h3", "申請與邀請"));
+    const guildSide = !!guild();
     for (const req of data.requests) {
-      const who = guild() ? req.handle : req.name;
-      const incoming = req.application === !!guild();
-      const line = row(emblem(req.emblem,req.pixels), el("strong",who), el("small",req.application ? "申請入會" : "入會邀請"));
-      if (incoming) line.append(button("接受", () => act("accept",{request:req.id},"已接受。"),true),
+      const incoming = req.application === guildSide;
+      const contacts=data.application_contacts?.filter(c=>c.application_id===req.id) ?? [];
+      const line = row();
+      if (guildSide) {
+        const name = el("strong");
+        appendPlayerName(name,req);
+        line.append(name);
+      } else {
+        line.append(emblem(req.emblem,req.pixels),el("strong",req.name));
+      }
+      line.append(el("small",req.application ? "申請入會" : "入會邀請"));
+      let actions=line;
+      if (guildSide && incoming) {
+        const [contact]=contacts;
+        const inspect=button("查看",()=>viewApplicant(contact,inspect));
+        inspect.disabled=!contact?.presence?.name;
+        inspect.title=!contact ? "伺服器尚未開放查看裝備" : !contact.presence ? "對方已離線"
+          : !contact.presence.name ? "對方尚未選擇角色" : "查看裝備";
+        line.classList.add("guild-application");
+        actions=el("div",null,"guild-application-actions");
+        actions.append(applicationWhisper(contact),inspect);
+        line.append(actions);
+      }
+      if (incoming) actions.append(button("接受", () => act("accept",{request:req.id},"已接受。"),true),
         button("拒絕", () => act("decline",{request:req.id},"已拒絕。")));
       else line.append(button("撤回", () => act("cancel",{request:req.id},"已撤回。")));
       content.append(line);
+      if (!guildSide) for (const contact of contacts) {
+        const name=el("strong");
+        appendPlayerName(name,contact);
+        const reply=row(name,applicationWhisper(contact));
+        reply.classList.add("guild-application-reply");
+        content.append(reply);
+      }
     }
   }
   function applyToGuild(value) {
@@ -484,7 +583,7 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
     content.append(picker(0, selected => submitForm(name, "建立公會", value => {
       if (value.length<2) return message(errors.invalid,true);
       const {emblem}=selected();
-      confirmAction("消耗一枚華麗金屬，創立「"+value+"」？名稱確定後無法修改。", "確認創立",
+      confirmAction("消耗一枚華麗金屬，創立「"+value+"」？", "確認創立",
         () => act("create",{value,emblem},"公會成立！",() => { proposed=""; createFirst=false; }));
     })));
   }
@@ -587,6 +686,27 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
       el("small","累積戰功 "+total.toLocaleString("zh-TW")));
     return merit;
   }
+  function renderRename(g) {
+    if (g.rename_available_at) {
+      const next = new Date(g.rename_available_at).toLocaleString("zh-TW",{
+        timeZone:"Asia/Taipei",hourCycle:"h23",dateStyle:"short",timeStyle:"medium",
+      });
+      content.append(el("small","下次可改名時間　"+next+"（台灣時間）"));
+      return;
+    }
+    const rename = el("details",null,"guild-rename");
+    const name = field("新公會名稱（2–16 字）",16);
+    name.required = true;
+    name.minLength = 2;
+    rename.append(el("summary","公會改名"),el("small","每 5 天可免費改名一次，所有公會進度都會保留。"),
+      submitForm(name,"改名",value => {
+        if ([...value].length<2) return message("公會名稱需為 2–16 字。",true);
+        if (value===g.name) return message(errors.name_unchanged,true);
+        confirmAction("將「"+g.name+"」改為「"+value+"」？原名稱會立即釋出，5 天後才能再次改名。","確認改名",
+          () => act("rename",{value},"公會已改名為「"+value+"」。"));
+      }));
+    content.append(rename);
+  }
   function renderInfo(g) {
     const info = el("div",null,"guild-identity");
     const leader = g.members.find(m => m.rank===0);
@@ -628,6 +748,7 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
         return act("emblem",design,design.pixels ? "已送審，通過前保留原會徽。" : "已更新會徽。");
       },true),g.pixels));
       content.append(change);
+      if (g.rename_available_at!==undefined) renderRename(g);
       if (g.members.length===1) {
         const remove = el("details"), name=field("輸入完整公會名稱",16);
         name.required = true;
@@ -648,47 +769,69 @@ export function installGuilds({getClient, getPublicClient, getOwner, whispers, r
       requests();
     }
     const online=g.members.filter(m=>m.online).length;
-    content.append(el("h3","公會成員　"+g.members.length+" / "+(g.research?.capacity??12)+" · 在線 "+online));
+    const roster = el("div",null,"guild-roster");
+    content.append(el("h3","公會成員　"+g.members.length+" / "+(g.research?.capacity??12)+" · 在線 "+online),roster);
     for (const member of g.members) {
       const target = member.member_id;
       const title = g.roles[member.rank].title;
       const self = target===g.member_id;
       const line = el("div",null,"guild-member fr-row"+(member.online?" on":""));
+      const header = el(self?"div":"summary",null,"guild-member-info");
       const name = el("b");
+      const identity = el("span",null,"guild-member-name");
+      identity.append(name,el("span",title,"guild-rank"));
+      header.append(el("i",null,"fr-dot"),identity);
+      roster.append(line);
+      if (self) {
+        appendPlayerName(name,member,true);
+        line.append(header);
+        continue;
+      }
       name.append(el("bdi",member.display_name || member.handle));
-      if (self) name.append("（你）");
-      if (member.display_name) name.append(el("small","ID · "+member.handle,"fr-handle"));
-      line.append(el("i",null,"fr-dot"),name,el("span",title,"guild-rank"));
-      content.append(line);
-      if (self) continue;
+      const manage = member.rank>g.rank && (g.rank===0 || rights().kick);
+      const menu = el("details");
+      header.title = manage ? "成員資料與管理" : "成員資料";
+      menu.append(header,el("small","玩家 ID · "+member.handle));
+      line.append(menu);
       const live = member.presence;
       const last = member.last_character ? "上次遊玩 · "+member.last_character : "尚無遊玩紀錄";
-      const state = member.online
-        ? ["在線",live?.name,places[live?.place],!live?.name && member.last_character && last]
-        : ["離線","last_character" in member && last];
-      line.append(el("small",state.filter(Boolean).join(" · "),"fr-where"));
+      const where = el("small",null,"fr-where");
+      const at = Date.parse(member.last_online_at);
+      if (member.online) {
+        where.textContent = ["在線",live?.name,places[live?.place],!live?.name && member.last_character && last]
+          .filter(Boolean).join(" · ");
+      } else if (Number.isFinite(at)) {
+        const time = el("time","上次上線 "+lastOnlineFormat.format(at));
+        time.dateTime = member.last_online_at;
+        time.title = "台灣時間";
+        where.append(time);
+        if ("last_character" in member) menu.append(el("small",last));
+      } else {
+        where.textContent = "last_character" in member ? "離線 · "+last : "離線";
+      }
+      header.append(where);
       const hasHistory=chat.has(member);
       if ("presence" in member || hasHistory) {
-        const talk=button(!live && hasHistory ? "查看密語" : "密語",()=>chat.open(member));
+        const talk=button("密語",()=>chat.open(member));
+        if (!live && hasHistory) talk.title=talk.ariaLabel="查看密語";
         talk.dataset.whisper=chat.id(member);
         talk.disabled=!live && !hasHistory;
         if (talk.disabled) talk.title=member.online?"對方尚未連上密語服務":"對方已離線";
         line.append(talk);
       }
-      if (member.rank>g.rank && (g.rank===0 || rights().kick)) {
-        const menu = el("details");
-        menu.append(el("summary","管理"));
+      if (manage) {
+        const actions = row();
         if (g.rank===0) {
           const select = el("select");
           select.setAttribute("aria-label",member.handle+" 的職位");
           for (const role of g.roles.slice(1)) select.add(new Option(role.title,role.rank,false,role.rank===member.rank));
-          menu.append(row(select,button("指派",()=>act("assign",{target,rank:Number(select.value)},"職位已更新。"))),
-            button("移交會長",()=>confirmAction("將會長移交給 "+member.handle+"？你將接任對方的職位。","確認移交",
-              ()=>act("transfer",{target},"已移交會長。"))));
+          menu.append(row(select,button("指派",()=>act("assign",{target,rank:Number(select.value)},"職位已更新。"))));
+          actions.append(button("移交會長",()=>confirmAction("將會長移交給 "+member.handle+"？你將接任對方的職位。","確認移交",
+            ()=>act("transfer",{target},"已移交會長。"))));
         }
-        if (rights().kick) menu.append(button("移除",()=>confirmAction("將 "+member.handle+" 移出公會？","確認移除",
+        if (rights().kick) actions.append(button("移除",()=>confirmAction("將 "+member.handle+" 移出公會？","確認移除",
           ()=>act("kick",{target},"已移除成員。"))));
-        line.append(menu);
+        menu.append(actions);
       }
     }
   }

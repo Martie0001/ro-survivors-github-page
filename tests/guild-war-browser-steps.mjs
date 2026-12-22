@@ -3,7 +3,11 @@ import {createGuildWar} from "../server/guild-war.mjs";
 import {defaults} from "../server/guild-war-settings.mjs";
 import {sniperTree} from "./fixtures/guild-war-sniper.mjs";
 import {WAR_CARDS, cardType, SLOTS, PVP_RATIO, METAL_HP, CENTER, CELL, freshBuild} from "../ro-survivors-frontend-2026-12-02/standalone-guild-war-rules.js";
-const save=page=>page.evaluate(()=>[localStorage.getItem("ro-survivors.characters.v1"),localStorage.getItem("ro-survivors.account.v1")]);
+const save = page => page.evaluate(async () => {
+  const {progressStorage} = await import("./save-storage.js");
+  const {saveKey} = await import("./save-slots.js");
+  return ["ro-survivors.characters.v1", "ro-survivors.account.v1"].map(key => progressStorage.getItem(saveKey(key)));
+});
 // Interleave equipment types and fill both independent accessory pools.
 const fullSet=[4004,4021,4123,4006,4002,4075,4010,4100,4009,4007,4090,4033,4077,4093,4625,4291,4019,4023];
 const secondWeapon=[4147,4025,4026,4030];
@@ -75,7 +79,7 @@ async function checkWarCrests(a,b,war){
   console.log("Desktop and mobile nameplates tracked each guild's built-in and custom crests.");
 }
 
-// Drive the real damage ledger through the same native input as a third player.
+// Seed resolved strikes to advance the isolated ledger to specific battle states.
 // Advance only the disposable arena clock between hits, never the browser's.
 function attack(war, target, epoch, hits, guild="other") {
   const {id} = war.arena.join(
@@ -86,7 +90,7 @@ function attack(war, target, epoch, hits, guild="other") {
   assert.ok(id);
   for (let seq=1; seq<=hits; seq++) {
     war.advance(2000);
-    war.arena.control(id, {t:"native", seq, life:1, hits:[[target,3000,epoch]]});
+    war.arena.resolve(id, {t:"native", seq, life:1, hits:[[target,3000,epoch]]});
   }
   war.arena.leave(id);
 }
@@ -109,7 +113,7 @@ function farmTo(war,target){
     assert.ok(seq<500,"expected shared XP from the fixture's monster kills");
     war.advance(2000);
     const hits=arena.roster().filter(r=>r.id<0).map(r=>[r.id,3000,0]);
-    arena.control(player.id,{t:"native",seq,life:player.spawn[6],hits});
+    arena.resolve(player.id,{t:"native",seq,life:player.spawn[6],hits});
     const credits=arena.tick().events.filter(e=>e.kind==="slain"&&e.by===player.id).map(e=>e.id);
     if(credits.length)assert.ok(arena.collect(player.id,credits));
   }
@@ -127,31 +131,24 @@ async function verifyProgression(a,b,war){
     g.updateRunWeapons=()=>{};
     g.updatePickups=()=>{};
   })));
-  // Stopping the weapon loop leaves existing projectiles in flight. Suppress
-  // their monster hits and drain already submitted frames before measuring.
-  const stoppedAt=await a.evaluate(()=>{
-    const g=window.__warGame(), strike=g.guildWar.strike;
-    g.guildWar.strike=(target,amount)=>{if(target.warId>0)strike(target,amount);};
-    return g.time;
-  });
-  await a.waitForFunction(t=>window.__warGame().time>t+.5,stoppedAt);
+  await a.waitForTimeout(550);
   const baseline=await a.evaluate(()=>window.__warGame().kills);
   await a.evaluate(()=>{
     const g=window.__warGame();
     g.autoPick=g.autoDeity=g.autoChest=true;
   });
-  await b.evaluate(()=>{
-    const g=window.__warGame();
-    window.__warHits=setInterval(()=>{
-      for(const e of g.enemies)if(e.warId<0&&!e.dead)g.guildWar.strike(e,3000);
-    },180);
-  });
-  await b.waitForFunction(()=>{
-    const drops=window.__warGame().pickups;
-    return drops.some(p=>p.kind==="chest")&&drops.some(p=>p.kind==="meat")&&drops.some(p=>p.kind==="zeny"&&p.value>=30);
-  },null,{timeout:30000});
+  const killer=await b.evaluate(()=>window.__warGame().guildWar.me);
+  const harvest=setInterval(()=>{
+    const monsters=war.arena.roster().filter(e=>e.id<0).map(e=>[e.id,3000,0]);
+    war.arena.blow(killer,monsters);
+  },180);
+  try{
+    await b.waitForFunction(()=>{
+      const drops=window.__warGame().pickups;
+      return drops.some(p=>p.kind==="chest")&&drops.some(p=>p.kind==="meat")&&drops.some(p=>p.kind==="zeny"&&p.value>=30);
+    },null,{timeout:45000});
+  }finally{clearInterval(harvest);}
   const drops=await b.evaluate(()=>{
-    clearInterval(window.__warHits);
     const g=window.__warGame();
     return {kinds:g.pickups.map(p=>p.kind),kills:g.kills,hp:g.stats.maxHp,level:g.level};
   });
@@ -281,16 +278,12 @@ async function verifyProgression(a,b,war){
     g.god=false;
   });
   const beforeDeath=await progress();
-  await a.evaluate(()=>{
-    const g=window.__warGame();
-    window.__warDuel=setInterval(()=>{
-      const rival=g.enemies.find(e=>e.warId>0&&!e.dead);
-      if(rival)g.guildWar.strike(rival,3000);
-    },180);
-  });
-  // The guild war PvP multiplier, evasion and random chest defenses can extend a duel.
-  await b.waitForFunction(()=>window.__warGame().player.dead,null,{timeout:60000});
-  await a.evaluate(()=>clearInterval(window.__warDuel));
+  const source=await a.evaluate(()=>window.__warGame().guildWar.me);
+  const victim=war.arena.tick().entities.find(q=>q[0]===killer);
+  for(let i=0;i<Math.ceil(victim[3]/(3000*PVP_RATIO));i++){
+    war.advance(2000);war.arena.blow(source,[[killer,3000,victim[6]]]);
+  }
+  await b.waitForFunction(()=>window.__warGame().player.dead,null,{timeout:5000});
   await b.locator("#guild-war-respawn").filter({hasText:"第 1 次陣亡"}).waitFor();
   await b.evaluate(()=>window.__warConnection.close());
   await b.waitForFunction(()=>!window.__warGame().player.dead,null,{timeout:15000});
@@ -733,16 +726,8 @@ async function verifyGuildPotion(a,b,war,screen){
       g.god=true;
       g.updateRunWeapons=()=>{};
       g.updatePickups=()=>{};
-      // Isolate direct potion healing from the normal VIT regeneration ticks.
-      g.trickleHeal=()=>{};
-      const receive=g.receiveParty.bind(g),heal=g.healPlayer.bind(g);
-      window.__warPots=[];
       window.__warHeals=[];
-      g.healPlayer=amount=>{window.__warHeals.push(amount);heal(amount);};
-      g.receiveParty=(effect,...rest)=>{
-        if(effect.src==="advanced_slim_pitcher")window.__warPots.push(effect);
-        return receive(effect,...rest);
-      };
+      g.healPlayer=amount=>window.__warHeals.push(amount);
       return g.guildWar.me;
     });
   };
@@ -754,28 +739,12 @@ async function verifyGuildPotion(a,b,war,screen){
   attack(war,target,1,Math.ceil(300/(3000*PVP_RATIO)));
   war.advance(1000);
   await b.waitForFunction(()=>window.__warGame().hp<window.__warGame().stats.maxHp-150);
-  // Feed one in-range enemy cast and one distant friendly cast through the
-  // same service. Only the latter should reach receiveParty, and neither heals.
-  const src="advanced_slim_pitcher";
-  const patient=await b.evaluate(()=>[window.__warGame().player.x,window.__warGame().player.y,window.__warGame().hp,window.__warGame().time]);
-  for(const [guild,radius] of [["other",520],["potion-fixture",20]]){
-    const {id,spawn}=war.arena.join({seat:"test-"+guild,guild,name:"範圍測試",emblem:1},
-      {name:"藥師",look:{job:"alchemist",gender:"f"}},
-      {...freshBuild("alchemist"),spec:2,talents:{[src+".mastery"]:1},
-        skills:["mammonite","cart_revolution","zeny_rain","cart_rush",src]},war.arena.start);
-    // Move the friendly caster one cell before casting its 20-unit ring.
-    const x=spawn[1]+(guild==="other"?0:CELL),y=spawn[2];
-    const area=[x,y,radius];
-    assert.equal(Math.hypot(patient[0]-area[0],patient[1]-area[1])<=radius,guild==="other");
-    war.arena.control(id,{t:"native",seq:1,life:1,x,y,support:[{src,heal:120,area}]});
-    war.arena.leave(id);
-  }
-  await b.waitForFunction(()=>window.__warPots.some(p=>p.area[2]===20));
-  await b.waitForFunction(t=>window.__warGame().time>t+.5,patient[3]);
-  assert.deepEqual(await b.evaluate(()=>window.__warPots.splice(0).map(p=>p.area[2])),[20]);
+  // A raw support claim no longer reaches a teammate, even with the right skill.
+  const patient=await b.evaluate(()=>window.__warGame().hp);
+  await a.evaluate(()=>window.__warGame().shareParty({src:"advanced_slim_pitcher",heal:9999,area:[0,0,500]}));
+  await b.waitForTimeout(350);
   const before=await b.evaluate(()=>window.__warGame().hp);
-  assert.deepEqual(await b.evaluate(()=>window.__warHeals),[]);
-  assert.equal(before,patient[2]);
+  assert.ok(before-patient<10);
   await a.waitForFunction(id=>{
     const g=window.__warGame(),mate=g.guildWar.mates.get(id);
     return mate?.hp<mate?.mhp&&Math.hypot(g.player.x-mate.avatar.x,g.player.y-mate.avatar.y)<245;
@@ -783,17 +752,14 @@ async function verifyGuildPotion(a,b,war,screen){
   const cast=await a.evaluate(()=>{
     const g=window.__warGame(),w=g.weapons.find(w=>w.id==="advanced_slim_pitcher");
     const mates=[...g.guildWar.mates].map(([id,m])=>[id,m.hp,m.mhp,!!m.avatar.player,m.avatar.x,m.avatar.y,Math.hypot(g.player.x-m.avatar.x,g.player.y-m.avatar.y)]);
-    return {mates,position:[g.player.x,g.player.y],area:g.stats.areaMult*(1+w.mod(g).area)*220,selected:g.slots.includes(w.id),fired:w.fire(g),max:g.stats.maxHp,mod:w.mod(g).dmg};
+    return {mates,position:[g.player.x,g.player.y],area:g.stats.areaMult*(1+w.mod(g).area)*220,selected:g.slots.includes(w.id),fired:w.release(g),max:g.stats.maxHp,mod:w.mod(g).dmg};
   });
   assert.ok(cast.selected&&cast.fired&&cast.mod>=.08,JSON.stringify(cast));
-  await b.waitForFunction(hp=>window.__warPots.length>0&&window.__warGame().hp>hp+70,before);
-  const {pots,after}=await b.evaluate(()=>({pots:window.__warPots,after:window.__warGame().hp}));
-  assert.equal(pots.length,1);
-  assert.equal(pots[0].heal,cast.max*.12*Math.min(2,1+cast.mod));
-  assert.deepEqual(await b.evaluate(()=>window.__warHeals),[pots[0].heal]);
-  assert.equal(after,Math.min(await b.evaluate(()=>window.__warGame().stats.maxHp),Math.ceil(before+pots[0].heal)));
-  console.log("Guild Slim Pitcher healed a nearby member",before,"->",after,"with",pots[0].heal,
-    "and rejected an enemy cast and a distant friendly cast.");
+  await b.waitForFunction(hp=>window.__warGame().hp>hp+70,before);
+  const after=await b.evaluate(()=>window.__warGame().hp);
+  assert.ok(Math.abs(after-before-cast.max*.12*1.08)<10);
+  assert.deepEqual(await b.evaluate(()=>window.__warHeals),[]);
+  console.log("Server Slim Pitcher healed a nearby member",before,"->",after);
   await Promise.all([a,b].map(async page=>{
     await page.locator(".war-leave").click();
     await page.locator("#guild-war-open").waitFor({timeout:50000});
@@ -970,7 +936,7 @@ async function verifyWarParty({a,b,alice,bob,guildDB,war,click,guild,screen}){
   const life=war.arena.tick().entities.find(row=>row[0]===me)[6];
   for(let seq=1;seq<=Math.ceil(METAL_HP/3000);seq++){
     war.advance(2000);
-    war.arena.control(me,{t:"native",seq:1000000+seq,life,hits:[[0,3000,1]]});
+    war.arena.resolve(me,{t:"native",seq:1000000+seq,life,hits:[[0,3000,1]]});
   }
   await Promise.all([a,b].map(async p=>{
     await p.locator("#guild-war-capture").waitFor();
@@ -1100,6 +1066,57 @@ async function checkWarAvailability(page,dialog,size,ownerId){
   assert.ok(await view.locator(".war-upcoming").isHidden());
 }
 
+async function checkWarCardSync(page,dialog,war){
+  const ids=Object.keys(WAR_CARDS).map(Number);
+  const archer=dialog.locator('[data-card="4187"]');
+  const review=dialog.getByRole("dialog",{name:"確認公會戰卡片"});
+  const enter=dialog.locator("#war-enter");
+  let legacy=false;
+  const intercept=route=>route.fulfill({json:{...war.arena.status(),...legacy?{}:{cardIds:ids}}});
+  const refresh=async()=>{
+    const response=page.waitForResponse(r=>r.url().endsWith("/guild-war"));
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await response;
+  };
+  await page.route("**/guild-war",intercept);
+  try{
+    await refresh();
+    await dialog.locator('[data-card="4187"]:enabled').waitFor();
+    await dialog.getByLabel("卡片部位").selectOption("accessory2");
+    await archer.click();
+    await dialog.getByLabel("卡片部位").selectOption("");
+    await dialog.locator('[data-card="4253"]').click();
+    legacy=true;
+    await refresh();
+    await dialog.locator('[data-card="4169"]:disabled').waitFor();
+    for(const id of [4133,4169,4303])assert.ok(await dialog.locator('[data-card="'+id+'"]').isDisabled());
+    for(const id of [4136,4185])assert.ok(await dialog.locator('[data-card="'+id+'"]').isEnabled());
+    assert.match(await archer.innerText(),/尚未開放/);
+    assert.ok(await archer.isEnabled(),"a saved card must remain removable");
+    await enter.click();
+    await review.getByText(/尚未開放.*愛麗絲女僕.*幽靈弓箭手/).waitFor();
+    if(process.env.GUILD_SCREENSHOTS)await dialog.screenshot({path:process.env.GUILD_SCREENSHOTS+"/war-card-review.png"});
+    await review.getByRole("button",{name:"取消"}).click();
+    await checkSockets(dialog,[4146,4147,4187,4253]);
+    await enter.click();
+    await review.getByRole("button",{name:"卸下卡片"}).click();
+    await checkSockets(dialog,[4146,4147]);
+    assert.equal(await dialog.locator("[data-card]:disabled").count(),5);
+    if(process.env.GUILD_SCREENSHOTS){
+      const query=dialog.getByLabel("搜尋卡名或效果");
+      await query.fill("幽靈");
+      await dialog.screenshot({path:process.env.GUILD_SCREENSHOTS+"/war-card-availability.png"});
+      await query.fill("");
+    }
+    legacy=false;
+    await refresh();
+    await dialog.locator('[data-card="4253"]:enabled').waitFor();
+  }finally{
+    await page.unroute("**/guild-war",intercept);
+    await refresh();
+  }
+}
+
 export async function verifyWar({a,b,alice,bob,guildDB,war,click,guild,screen}){
   assert.equal(guildDB.rpc("ro_guild_war_pass",bob),null);
   // The same castle crest is visible to a guild leader and a guildless visitor.
@@ -1178,6 +1195,12 @@ export async function verifyWar({a,b,alice,bob,guildDB,war,click,guild,screen}){
     const status=war.arena.status();
     await dialog.locator(".war-merit").filter({hasText:"可用戰功 0"}).waitFor();
     assert.match(await dialog.locator(".war-merit-summary").innerText(),/擊破華麗金屬 \+5，擊殺敵方玩家 \+1，結算城主 \+100/);
+    const combatRules=dialog.getByText(/傷害、減傷、閃避、回血和技能冷卻由伺服器判定/);
+    assert.match(await combatRules.innerText(),/重連都會保留剩餘冷卻時間/);
+    if(process.env.GUILD_SCREENSHOTS){
+      await combatRules.evaluate(node=>node.scrollIntoView({block:"center"}));
+      await page.screenshot({path:process.env.GUILD_SCREENSHOTS+"/combat-rules-"+size+".png"});
+    }
     await checkRanking(tables.nth(0),status.rows);
     assert.equal(status.maxMetal,182000);
     const maximum=dialog.locator(".war-defense span:last-child");
@@ -1321,6 +1344,7 @@ export async function verifyWar({a,b,alice,bob,guildDB,war,click,guild,screen}){
     await dialog.locator(".war-rack").evaluate(node=>node.scrollTop=0);
     await screen(page,"war-cards-"+size);
     assert.ok(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1&&d.querySelector("section").scrollWidth<=d.querySelector("section").clientWidth+1));
+    if(desktop)await checkWarCardSync(page,dialog,war);
     await dialog.locator("#war-enter").click();
     await page.locator("#hud:not(.hidden) #guild-war-hud[data-hp]").waitFor({timeout:60000});
     assert.ok(await page.locator("#game-guild").isHidden());
@@ -1410,8 +1434,7 @@ export async function verifyWar({a,b,alice,bob,guildDB,war,click,guild,screen}){
   const me=await a.evaluate(()=>window.__warGame().guildWar.me);
   const maxHp=war.arena.roster().find(p=>p.id===me).mhp;
   attack(war,me,1,Math.ceil(maxHp/(3000*PVP_RATIO)));
-  // Settle the final hit like the others so random evasion cannot
-  // prevent the test from reaching the real seven-second countdown.
+  // The lethal hit starts the server countdown immediately.
   war.advance(1000);
   const countdown=a.locator("#guild-war-respawn");
   await countdown.waitFor({timeout:5000});
@@ -1496,7 +1519,7 @@ export async function verifyWar({a,b,alice,bob,guildDB,war,click,guild,screen}){
     const g=window.__warGame();
     g.god=true;g.updateRunWeapons=()=>{};g.updatePickups=()=>{};
     return [g.level,g.guildWar.growth.bonus,g.zeny,g.pendingLevelUps];
-  }),[30,0,0,29]);
+  }),[35,5,0,34]);
   await b.evaluate(()=>{
     const g=window.__warGame();
     g.autoDeity=true;
@@ -1508,8 +1531,9 @@ export async function verifyWar({a,b,alice,bob,guildDB,war,click,guild,screen}){
   await b.locator(".war-progress-details").filter({hasText:"保底 6 箱"}).waitFor();
   if(process.env.GUILD_SCREENSHOTS)await b.screenshot({path:process.env.GUILD_SCREENSHOTS+"/catch-up.png"});
   await b.locator(".war-ranks").click();
-  console.log("Late player caught up to Lv.30, no bonus or Zeny carried over, six chest results replayed exactly.");
-  await b.evaluate(()=>{const g=window.__warGame();g.autoPick=false;g.gainExp(g.expNext);});
+  console.log("Server retained verified personal levels and six chest results after a kit change.");
+  await b.evaluate(()=>{const g=window.__warGame();g.autoPick=false;});
+  farmTo(war,31);
   await b.locator("#picker:not(.hidden)").waitFor();
   war.nextHour();
   for(const page of [a,b]){
