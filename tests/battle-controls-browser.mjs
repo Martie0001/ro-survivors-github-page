@@ -53,6 +53,26 @@ window.__battleTest={
   io(c);await Zi(st(c.id),saved,{...An,pace:1},stage);
   await W.world3d.whenReady();yt.update();W.renderWorld();Es.render();
  },
+ // Play the same seeded battle with one or several drawings per frame.
+ async replay(stage,batched){
+  const supports=battlePace.supports,random=Math.random;let seed=5;
+  Math.random=()=>{seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);
+   t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};
+  try {
+   if(!batched)battlePace.supports=()=>false;
+   await this.start(undefined,stage);
+   const game=W,log=[];seed=777;
+   game.shake=()=>{}; // Shaking draws random numbers on every camera update.
+   for(let i=1;i<=900;i++){
+    game.hp=game.stats.maxHp;
+    if(game.state!=="playing"){game.pendingLevelUps=0;game.state="playing";}
+    if(i%7===0)for(const enemy of game.enemies)if(!enemy.def.boss){enemy.kx+=40;enemy.ky-=25;}
+    game.advance(1/60,3);
+    if(i%150===0)log.push([game.time,game.kills,seed,...game.enemies.flatMap(e=>[e.x,e.y,e.hp,e.state,e.stateTime])]);
+   }
+   return log;
+  } finally {battlePace.supports=supports;Math.random=random;}
+ },
  frame(ms){
   const before=W.time;
   Es.ticker.maxFPS=0; // The stopped ticker may still have the lobby frame cap.
@@ -77,6 +97,18 @@ try {
   const control = key => page.locator(`[data-battle-control="${key}"]`);
   const graphics = () => page.evaluate(() => window.__battleTest.graphics());
   const slowFrames = count => page.evaluate(n => window.__battleTest.slowFrames(n), count);
+  for (const stage of ["prontera", "xmas"]) {
+    const [stepwise, batched] = await page.evaluate(async stage => {
+      const t = window.__battleTest;
+      t.settings({weatherFx:false}); // Rain also uses Math.random.
+      const logs = [await t.replay(stage, false), await t.replay(stage, true)];
+      t.settings({weatherFx:true});
+      return logs;
+    }, stage);
+    assert.ok(stepwise.at(-1)[0] > 40 && stepwise.at(-1).length > 20, "The replay reaches a populated battle");
+    assert.deepEqual(batched, stepwise, stage + " plays out the same when drawing is batched");
+  }
+  await page.evaluate(() => window.__battleTest.start());
   const desktop = await graphics();
   const minimapToggle = page.locator("#minimap-toggle");
   const mapCanvas = page.locator("#minimap canvas");
@@ -100,7 +132,7 @@ try {
   await minimapToggle.press("Space");
   assert.equal(await minimapToggle.getAttribute("aria-label"), "開啟小地圖");
   assert.equal(await control("speed").count(), 1);
-  assert.equal(await page.locator("#battle-controls > button").getAttribute("data-battle-control"), "speed");
+  assert.deepEqual(await page.locator("#battle-controls > button").evaluateAll(buttons => buttons.map(button => button.dataset.battleControl)), ["speed", "enemySpeed"]);
   const autoTitle = page.locator("#battle-auto-title");
   assert.equal(await autoTitle.textContent(), "自動");
   assert.equal(await autoTitle.getAttribute("aria-expanded"), "true", "Desktop starts with the auto group open");
@@ -134,7 +166,7 @@ try {
     }
     assert.equal(await control("speed").locator(".battle-control-label").textContent(), `${expected}×`);
   }
-  for (const expected of [2, 3, 1]) {
+  for (const expected of [2, 3, 4, 5, 1]) {
     await control("speed").click();
     await checkSpeed(expected);
     assert.deepEqual(await graphics(), desktop, "Speed changes alone preserve both renderers and effects");
@@ -145,6 +177,11 @@ try {
   assert.equal(await page.locator("#speed-btn").isVisible(), false, "Keep a single speed indicator");
   assert.equal(await control("speed").getAttribute("aria-label"), "戰鬥加速 2×");
   assert.equal(await control("speed").locator(".battle-control-label").textContent(), "2×");
+  for (const expected of [1.5, 1.75, 2, 3, 4, 5, 1]) {
+    await control("enemySpeed").click();
+    assert.equal(await page.evaluate(() => window.__battleTest.world().difficulty.speed), expected);
+    assert.equal(await control("enemySpeed").locator(".battle-control-label").textContent(), `敵速 ${expected}×`);
+  }
 
   await control("autoPick").click();
   await control("autoChest").click();
@@ -392,7 +429,7 @@ try {
     t.hud().update();
   });
   await checkSpeed(3);
-  for (const expected of [1, 2]) {
+  for (const expected of [4, 5, 1, 2]) {
     await control("speed").click();
     await checkSpeed(expected);
   }
@@ -435,15 +472,17 @@ try {
         assert.deepEqual(await slowFrames(1), {...original, effects:"mid"});
         await control("speed").tap();
         assert.deepEqual(await graphics(), {...original, effects:"mid"}, "2× to 3× keeps the current effects level");
-        assert.deepEqual(await slowFrames(30), {...original, effects:"low"});
+        assert.deepEqual(await slowFrames(30), {...original, effects:"low", world:1, overlay:1}, "A phone that stays slow also renders fewer pixels");
         const saved = await page.evaluate(() => {
           window.__battleTest.settings({fxOpacity:0.8});
           return JSON.parse(localStorage.getItem("ro-survivors:settings"));
         });
         assert.equal(saved.fxQuality, "high");
         assert.equal(saved.resolution, "high");
-        await control("speed").tap();
-        assert.deepEqual(await graphics(), original, "1× immediately restores the chosen effects");
+        await control("speed").tap(); // 4×
+        await control("speed").tap(); // 5×
+        await control("speed").tap(); // 1×
+        assert.deepEqual(await slowFrames(1), original, "1× restores the chosen effects and resolution on the next frame");
         assert.deepEqual(await slowFrames(30), original, "1× does not adapt");
         await page.evaluate(() => window.__battleTest.settings({fxOpacity:1}));
         await control("speed").tap();
@@ -468,8 +507,8 @@ try {
     assert.ok(bounds.x>=0&&bounds.y>=0&&bounds.right<=width&&bounds.bottom<=height, JSON.stringify({name,bounds}));
     assert.deepEqual(bounds.overlaps, [], JSON.stringify({name,bounds}));
     assert.ok(bounds.width/bounds.zoom<=56, JSON.stringify({name,bounds}));
-    // Six toggles plus the open auto-group header row: the four-button budget (12500) scaled by 13/8.
-    assert.ok(bounds.width*bounds.height/(bounds.zoom*bounds.zoom)<20400, JSON.stringify({name,bounds}));
+    // The fork adds one enemy-speed button to the upstream layout budget.
+    assert.ok(bounds.width*bounds.height/(bounds.zoom*bounds.zoom)<22900, JSON.stringify({name,bounds}));
     assert.equal(bounds.rows[0], bounds.rows[1], JSON.stringify({name,bounds,note:"Speed matches the 自動 header"}));
     assert.ok(bounds.rows[0]/bounds.zoom>=(bounds.touch?31.9:27.9), JSON.stringify({name,bounds}));
     assert.ok(bounds.heights.every(h=>h/bounds.zoom>=(bounds.touch?43.9:31.9)), JSON.stringify({name,bounds}));
@@ -530,7 +569,7 @@ try {
   await page.waitForFunction(() => window.__battleTest && !document.querySelector("#sp-play").disabled, undefined, { timeout: 120000 });
   await page.evaluate(() => window.__battleTest.start());
   await checkSpeed(1);
-  for (const speed of [2, 3, 1]) {
+  for (const speed of [2, 3, 4, 5, 1]) {
     await control("speed").tap();
     await checkSpeed(speed);
   }

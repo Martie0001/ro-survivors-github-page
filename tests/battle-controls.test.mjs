@@ -190,11 +190,15 @@ test("extended speed is limited to the local solo mode; original spawning and lo
   const advanceStart=source.indexOf("advance(seconds, pace = 1) {");
   const advanceEnd=source.indexOf("\n}",advanceStart)+2;
   assert.ok(advanceStart>=0&&advanceEnd>advanceStart);
-  const advance=new Function("Co","return ({"+source.slice(advanceStart,advanceEnd)+"}).advance")({STEP:1/60});
+  const renderPace = {supports: () => true, batching: false, flush: () => { renderPace.batching = false; renderPace.flushes++; }, flushes: 0};
+  const advance=new Function("Co","battlePace","return ({"+source.slice(advanceStart,advanceEnd)+"}).advance")({STEP:1/60},renderPace);
   for(const pace of [1,2,3,4,5]) {
     let ticks=0;
+    const previousFlushes = renderPace.flushes;
     advance.call({stepAcc:0,tick:()=>ticks++},1/15,pace);
     assert.equal(ticks,4*pace);
+    assert.equal(renderPace.flushes,previousFlushes+1);
+    assert.equal(renderPace.batching,false);
   }
   assert.ok(source.includes("W.advance(u.deltaMS/1e3,qc)"));
   assert.ok(source.includes("battleSpeedOptions(true):hh"));

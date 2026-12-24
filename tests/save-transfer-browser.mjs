@@ -22,7 +22,7 @@ try {
     });
     server.once("error", reject);
   });
-  browser = await chromium.launch({headless: true, args: ["--enable-unsafe-swiftshader"]});
+  browser = await chromium.launch({headless: true, ...(process.env.CHROME_PATH ? {executablePath: process.env.CHROME_PATH} : {}), args: ["--enable-unsafe-swiftshader"]});
   const context = await browser.newContext({locale: "zh-TW", viewport: {width: 1200, height: 850}, serviceWorkers: "block", reducedMotion: "reduce"});
   await context.addInitScript(() => {
     localStorage.setItem("ro-survivors:settings", JSON.stringify({lang:"zh-TW", muted:true}));
