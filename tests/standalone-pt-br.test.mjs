@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { localizedAdminGift } from "../ro-survivors-frontend-2026-12-02/standalone-support-mail.js";
 import { uiText } from "../ro-survivors-frontend-2026-12-02/standalone-pt-br.js";
 import { partyErrorText } from "../ro-survivors-frontend-2026-12-02/standalone-party-client.js";
 import { extensions } from "../ro-survivors-frontend-2026-12-02/extensions/index.js";
+import { translatedRelease } from "./fixtures/release-notes.mjs";
 
 const root = new URL("../ro-survivors-frontend-2026-12-02/", import.meta.url);
-const release = JSON.parse(readFileSync(new URL("release.json", root)));
+const release = translatedRelease();
 
 test("Brazilian release notes retain the original order, badges and item counts", async t => {
   const news = await import(new URL("standalone-news.js?localized", root));
-  const tags = { 新增: "Novo", 調整: "Ajuste", 改善: "Melhoria", 修正: "Correção" };
+  const tags = { 新增: "Novo", 調整: "Ajuste", 改善: "Melhoria", 修正: "Correção", 預告: "Em breve" };
   for (const entry of [release, ...release.history]) {
     const changes = entry.translations?.["pt-BR"];
     if (!changes) continue; // Later releases may initially ship in one language.
@@ -36,7 +36,8 @@ test("Brazilian release notes retain the original order, badges and item counts"
   assert.match(pt, /- Original/);
   assert.equal(news.standaloneTodayReleases().length, 2);
   assert.equal(news.standaloneReleaseNotes("zh-TW"), original);
-  assert.equal(news.standaloneReleaseNotes("en"), original);
+  // No English lines yet: the heading and date follow the language, the notes stay in Chinese.
+  assert.match(news.standaloneReleaseNotes("en"), /^## 2\.6\.0 — 22 December 2026\n\n### What's new\n\n- \[新增\]/);
 });
 
 test("only the published admin gift is translated and its links and reward are unchanged", () => {
@@ -105,11 +106,11 @@ test("2.7.0 includes all four pt-BR notes and both projectile speed bonuses", ()
 
 test("expedition labels follow the locale without changing the raid data", async t => {
   const { ABYSS_LEVELS, ABYSS_FLOORS } = await import(new URL("standalone-abyss-lake.js", root));
-  const { raidJobHint, raidTankOption } = await import(new URL("standalone-dark-lord-raid.js", root));
+  const { raidJobHint, raidTankOption } = await import(new URL("standalone-raid-menu.js", root));
   const original = globalThis.document;
   t.after(() => { if (original) globalThis.document = original; else delete globalThis.document; });
   globalThis.document = { documentElement: { lang: "pt-BR" } };
-  assert.deepEqual(ABYSS_LEVELS.map(level => uiText(level.name)), ["Fácil", "Normal", "Difícil"]);
+  assert.deepEqual(ABYSS_LEVELS.map(level => uiText(level.name)), ["Fácil", "Normal", "Difícil", "Pesadelo"]);
   for (const level of ABYSS_LEVELS) assert.match(uiText(level.note), /dificuldade para 5 jogadores/);
   for (const floor of ABYSS_FLOORS) assert.match(uiText(floor.title), /Lago do Abismo/);
   assert.match(raidTankOption(), /Postura de tanque/);
@@ -137,4 +138,15 @@ test("2.8.0 and 2.7.0 keep their own Brazilian notes when shown on the same day"
   assert.doesNotMatch(notes, /\p{Script=Han}/u);
   assert.equal(news.standaloneTodayReleases().length, 2);
   assert.match(notes, /2\.8\.0.*Lago do Abismo.*2\.7\.0.*Defesa do Acampamento Goblin/s);
+});
+
+test("2.9.0 translates all 13 notes and marks both upcoming changes in pt-BR", () => {
+  const entry = [release, ...release.history].find(item => item.version === "2.9.0");
+  const notes = entry.translations["pt-BR"];
+  assert.equal(notes.length, 13);
+  assert.match(notes[0], /Esfinge B5.*76–84.*Zealotus.*650.*Faraó.*7 novas cartas/);
+  assert.match(notes[3], /7 habilidades.*pressione F.*toque e segure/);
+  assert.match(notes[8], /15 para 20/);
+  assert.match(notes[11], /^\[Em breve\].*Maya/);
+  assert.match(notes[12], /^\[Em breve\].*Mérito.*Guerra de Clãs/);
 });

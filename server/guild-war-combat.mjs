@@ -3,6 +3,7 @@
 import {profiles,modifiers,classes} from "./guild-war-data.mjs";
 import {WAR_WEAPONS,warXpNext,MAX_PERSONAL_LEVELS,targetNid} from "../ro-survivors-frontend-2026-12-02/standalone-guild-war-rules.js";
 import {chestHand,addChest,lootStats,levelHand,addLevel} from "../ro-survivors-frontend-2026-12-02/standalone-guild-war-rolls.js";
+import {battleSpeed} from "./walking.mjs";
 import {magicWarded,wizardFireFactor} from "../ro-survivors-frontend-2026-12-02/standalone-abyss-lake.js";
 
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -40,9 +41,12 @@ function rebuild(p){
     sum(s,t.stats?.[rank-1]);
     if(t.skill)sum(mods[t.skill]??={},t.per,rank);
   }
+  // Only the PK arena has these: jewels and gear that improve one skill.
+  for(const [id,values] of Object.entries(p.skillMods??{}))sum(mods[id]??={},values);
   const items=lootStats(p.loot);
+  const job={...classes[p.look.job],...p.body};
+  const pace=job.pace*(1+(s.speedMult??0)+battleSpeed(items.speedMult??0));
   sum(s,items);
-  const job=classes[p.look.job];
   const str=attr(30+(s.str??0)),dex=attr(30+(s.dex??0)),int=attr(30+(s.int??0));
   const agi=30+(s.agi??0),luk=30+(s.luk??0),vit=30+(s.vit??0);
   const atk=p.stats.attack,matk=(100+(s.matk??0)+3*int)*(1+(s.timeholderMatk??0));
@@ -59,8 +63,10 @@ function rebuild(p){
   s.doubleChance=(s.doubleChance??0)+dex*.001+luk*.0005;
   s.potion=1+vit*.02+(s.potionMult??0);
   s.hpScale=(1+(items.hpRatio??0)+(items.flatHp??0)/job.hp)*(1+.02*vit)/(1+.02*(vit-(items.vit??0)));
-  stats.set(p,{s,mods,powers,matk,dex});
+  stats.set(p,{s,mods,powers,matk,dex,pace});
 }
+// How fast this player really walks, in map pixels per second.
+export const walkPace=p=>stats.get(p).pace;
 export function prepareCombat(p,at,changed){
   p.cooldowns??={};
   p.effects??={};
@@ -141,6 +147,7 @@ function outgoing(p,id,a,m,target,level,at,random){
   if(target.guardianGuild)scale*=1+((a.school==="magic"?s.magicBossDamage:s.physicalBossDamage)??0);
   if(a.school==="ranged")scale*=1+(s.xmasRangedPhysicalDamage??0);
   if(target.id<0&&a.school!=="magic")scale*=1+(s.physicalMobDamage??0);
+  if(a.school!=="magic")scale*=1+(s.physicalDamage??0);
   if(target.kind?.startsWith("orc_"))scale*=1+(s.orcDamage??0);
   scale*=1+buff(target,"marked",at);
   scale*=1-buff(p,"weakened",at);
@@ -184,7 +191,7 @@ export function createWarCombat({players,targets,level,random,record,strike}){
     const chance=(s.extraGemChance??0)+(target.kind.startsWith("orc_")?s.orcArcherChance??0:0);
     return chance>0&&random()<chance;
   }
-  function defend(p,raw,at,from,magic=false){
+  function defend(p,raw,at,from,magic=false,fire=false){
     const {s}=stats.get(p);
     const flee=1-(1-s.flee)*(1-buff(p,"flee",at));
     const miss=()=>{record("miss",{to:p.id});return 0;};
@@ -205,7 +212,7 @@ export function createWarCombat({players,targets,level,random,record,strike}){
     const reduction=Math.min(cap,Math.min(.6,s.damageReduction??0)+buff(p,"reduction",at)+
       buff(p,"advancedWard",at)+brace+(from?.id<0?s.neutralResist??0:0)+(p.hp<.4*p.mhp?s.xmasLowHpGuard??0:0));
     if(from?.id<0)raw*=1-buff(from,"weakened",at);
-    const loss=(raw-s.armor-buff(p,"armor",at))*(1-reduction)*80/(80+(s.def??0))*(magic?1-(s.magicResist??0):1);
+    const loss=(raw-s.armor-buff(p,"armor",at))*(1-reduction)*80/(80+(s.def??0))*(1-((magic?s.magicResist:s.physicalResist)??0))*(1-(fire?s.fireResist??0:0));
     let damage=Math.max(1,Math.round(loss*(1+(s.extraDamageTaken??0))));
     if(s.clockGuard&&damage>=.2*p.mhp*hpScale(p)&&reduction<cap&&!(p.clockReadyAt>at)){
       damage=Math.max(1,Math.round(damage*(1-Math.min(s.clockGuard,(cap-reduction)/(1-reduction)))));
@@ -361,7 +368,7 @@ export function createWarCombat({players,targets,level,random,record,strike}){
       if(!alive(p))break;
       const amount=outgoing(p,id,a,m,q,level(),at,random);
       if(amount>0){
-        const dealt=strike(p,q.id,amount,at,false,a.school==="magic");
+        const dealt=strike(p,q.id,amount,at,false,a.school==="magic",a.element==="fire");
         // An evaded or blocked hit cannot also deliver an on-hit status.
         if(!dealt)continue;
         if(s.lifesteal)heal(p,dealt*s.lifesteal/hpScale(p),"lifesteal");

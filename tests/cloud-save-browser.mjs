@@ -171,7 +171,10 @@ async function startDevice(base, viewport, seed, enabled = true, protection = nu
       }
       if (protection && url.pathname.endsWith("/ro_cloud_history")) {
         const revision = url.searchParams.get("revision")?.slice(3);
+        const uploadId = url.searchParams.get("save->>uploadId")?.slice(3);
         assert.equal(url.searchParams.get("owner_id"), "eq." + owner);
+        if (uploadId) return route.fulfill({json: protection.history.filter(entry => entry.save.uploadId === uploadId)
+          .map(({revision}) => ({revision}))});
         if (revision) return route.fulfill({json: protection.history.filter(entry => entry.revision === revision)});
         assert.equal(url.searchParams.get("select"), "revision,updated_at");
         return route.fulfill({json: protection.history.map(({revision, updated_at}) => ({revision, updated_at}))});
@@ -415,11 +418,15 @@ async function verifyLoginOptions(base) {
   const secret = login.locator('input[name="password"]');
   const readEmail = () => page.evaluate(() => Object.entries(localStorage)
     .find(([key]) => key.endsWith(":remembered-email"))?.[1]);
+  // What a service of the game gets as proof of sign-in.
+  const session = () => page.evaluate(async () => (await import("./cloud-save.js")).playerSession()?.token() ?? null);
   await checkPasswordLogin(login);
+  assert.equal(await session(), null);
   assert.ok(!await remember.isChecked());
   assert.equal(await readEmail(), undefined);
   await remember.check();
   const account = await passwordLogin(page, resetPassword, true);
+  assert.equal(await session(), testToken);
   assert.equal(await readEmail(), email);
   assert.ok(await page.evaluate(value => !Object.values(localStorage).some(item => item.includes(value)), resetPassword));
   await account.locator("#cloud-save-close").click();
@@ -441,6 +448,7 @@ async function verifyLoginOptions(base) {
   await page.locator("#sp-login-tab").click();
   await login.getByRole("button", {name: "登出"}).click();
   await checkPasswordLogin(login);
+  assert.equal(await session(), null);
   assert.equal(await address.inputValue(), email);
   assert.equal(await secret.inputValue(), "");
   assert.ok(await remember.isChecked());
@@ -883,11 +891,52 @@ async function verifyCloudRefining(base) {
   await page.context().close();
 }
 
+// Returning to the title only helps if the cloud save really loads there. A
+// second open tab prevents that, so play must stay paused with the reason shown.
+async function verifyBlockedCloudLoad(base) {
+  row = null;
+  password = resetPassword;
+  const lease = randomUUID();
+  const protection = {
+    rpc(name, args) {
+      if (name === "ro_cloud_claim") {
+        return {lease_id: lease, head: row && {revision: row.revision, updated_at: row.updated_at}};
+      }
+      assert.equal(name, "ro_cloud_commit");
+      if (args.p_revision !== (row?.revision ?? null)) return {conflict: true};
+      const head = {revision: randomUUID(), updated_at: new Date().toISOString()};
+      row = {...head, save: args.p_save};
+      return head;
+    },
+  };
+  const page = await startDevice(base, {width: 390, height: 740}, oldCharacter, true, protection);
+  const panel = await passwordLogin(page, resetPassword);
+  await panel.locator("#cloud-save-close").click();
+  const other = await page.context().newPage();
+  await other.goto(new URL("legal.html", base).href);
+  await other.evaluate(name => {
+    void navigator.locks.request(name, {mode: "shared"}, () => new Promise(() => {}));
+  }, accountSlot(authKey(base), owner) + "progress:tab");
+  const data = structuredClone(row.save.data);
+  data[charactersKey][0].name = "OtherDevice";
+  row = {revision: randomUUID(), updated_at: new Date().toISOString(), save: {...row.save, data}};
+  await page.reload({waitUntil: "domcontentloaded"});
+  const blocker = page.locator("#cloud-device[open]");
+  await blocker.getByText(/關閉其他遊戲分頁/).waitFor({timeout: 15000});
+  assert.equal(await storedName(page), oldCharacter.name);
+  await other.close();
+  await blocker.locator("#cloud-device-retry").click();
+  await blocker.waitFor({state: "detached", timeout: 8000});
+  assert.equal(await storedName(page), "OtherDevice");
+  await page.context().close();
+}
+
 async function verifyProtectedSync(base) {
   row = null;
-  const lease = randomUUID();
+  let lease = randomUUID();
   const writes = [];
   const protection = {
+    history: [],
     rpc(name, args) {
       if (name === "ro_cloud_claim") {
         return {lease_id: lease, head: row && {revision: row.revision, updated_at: row.updated_at}};
@@ -922,10 +971,11 @@ async function verifyProtectedSync(base) {
     await setName(page, name);
     await page.evaluate(() => window.dispatchEvent(new Event("ro-save-important")));
   };
-  const dropResponse = async name => {
+  const dropResponse = async (name, {leaseExpires = false} = {}) => {
     // The server commits normally. Only the response is lost.
     await page.route("**/rpc/ro_cloud_commit", route => {
       protection.rpc("ro_cloud_commit", route.request().postDataJSON());
+      if (leaseExpires) lease = randomUUID();
       return route.abort("connectionreset");
     }, {times: 1});
     const failed = page.waitForEvent("requestfailed", {
@@ -965,6 +1015,28 @@ async function verifyProtectedSync(base) {
   assert.equal(row.save.data[charactersKey][0].name, "AfterReload");
   assert.equal(await blocker.count(), 0);
 
+  // The same phone, away past its lease, still recognises its own upload.
+  await enterGame();
+  await dropResponse("BeforeSleep", {leaseExpires: true});
+  await checkpoint("AfterSleep");
+  await expectSynced();
+  assert.equal(row.save.data[charactersKey][0].name, "AfterSleep");
+  await page.reload({waitUntil: "domcontentloaded"});
+  await page.locator("#charselect:not(.hidden)").waitFor();
+
+  // Restoring that upload from history elsewhere is a rollback, not a lost response.
+  await enterGame();
+  await dropResponse("RolledBackTo", {leaseExpires: true});
+  protection.history = [row];
+  row = {...row, revision: randomUUID()};
+  await checkpoint("NotUploaded");
+  await blocker.getByText(/回到首頁後會自動載入雲端存檔/).waitFor({timeout: 8000});
+  assert.equal(row.save.data[charactersKey][0].name, "RolledBackTo");
+  await blocker.getByRole("button", {name: "回到首頁"}).click();
+  await page.locator("#slots").getByText("RolledBackTo").waitFor();
+  assert.equal(await lastRestoreBackup(page), "NotUploaded");
+  protection.history = [];
+
   // A new cloud revision must not replace a running character mid-game.
   await enterGame();
   await dropResponse("CheckpointFour");
@@ -978,7 +1050,8 @@ async function verifyProtectedSync(base) {
   await page.locator("#slots").getByText("OtherDevice").waitFor();
   assert.equal(await storedName(page), "OtherDevice");
   assert.equal(await lastRestoreBackup(page), "LocalOnly");
-  assert.deepEqual(writes.slice(3), ["CheckpointThree", "BeforeReload", "AfterReload", "CheckpointFour"]);
+  assert.deepEqual(writes.slice(3),
+    ["CheckpointThree", "BeforeReload", "AfterReload", "BeforeSleep", "AfterSleep", "RolledBackTo", "CheckpointFour"]);
 
   console.log("Keeping uploaded progress that the device itself could not store");
   await page.evaluate(() => {
@@ -1088,7 +1161,7 @@ async function verifyProtectedSaves(base) {
           return "waiting";
         }
         assert.equal(p_request, transfer.id);
-        if (p_action === "status") return "waiting";
+        if (p_action === "status") return device === p_device ? "available" : "waiting";
         if (p_action === "check" || p_action === "finish") {
           assert.equal(data.p_lease, lease);
           if (p_action === "check") return "ready";
@@ -1136,21 +1209,27 @@ async function verifyProtectedSaves(base) {
   assert.equal(protection.history.length, 1);
   await second.locator("#sp-login-tab").click();
   const login = second.locator("#sp-login-panel");
+  const watchDialog = page => page.evaluate(() => {
+    window.sawDeviceDialog = false;
+    const dialog = document.getElementById("cloud-device");
+    const look = () => {
+      if (dialog.open && !dialog.classList.contains("quiet")) window.sawDeviceDialog = true;
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await watchDialog(second);
   await login.locator('input[name="email"]').fill(email);
   await login.locator('input[name="password"]').fill(resetPassword);
   await login.locator('input[name="password"]').press("Enter");
   const blocker = second.locator("#cloud-device[open]");
-  await blocker.getByText(/其他裝置或分頁/).waitFor();
-  await second.keyboard.press("Escape");
-  assert.ok(await blocker.isVisible());
-  assert.ok(await second.locator("#options").isHidden());
-  assert.equal(await storedName(second), undefined);
-  assert.ok(await second.locator("#charselect").isHidden());
-  await first.locator("#save-cloud").click();
-  await cloud.getByRole("button", {name: "登出"}).click();
-  await checkPasswordLogin(cloud);
-  await blocker.getByRole("button", {name: "重試"}).click();
+  const movedAway = page => page.locator("#cloud-device").getByText(/已由另一台裝置接管/);
+  await movedAway(first).waitFor({timeout: 8000});
+  await second.locator("#charselect:not(.hidden)").waitFor({timeout: 8000});
   await blocker.waitFor({state: "hidden"});
+  assert.equal(await second.evaluate(() => window.sawDeviceDialog), false, "signing in takes over without asking");
+  await first.locator("#cloud-device").getByRole("button", {name: "登出"}).click();
+  await first.locator("#cloud-device").waitFor({state: "hidden"});
   assert.equal(await storedName(second), "CheckpointHero");
   const history = await openCloudAccount(second);
   await history.getByRole("button", {name: "雲端歷史備份"}).click();
@@ -1169,21 +1248,79 @@ async function verifyProtectedSaves(base) {
   await first.locator("#sp-login-tab").click();
   await first.locator('#sp-login-panel input[name="email"]').fill(email);
   await first.locator('#sp-login-panel input[name="password"]').fill(resetPassword);
-  await first.locator('#sp-login-panel input[name="password"]').press("Enter");
-  await first.locator("#cloud-device-takeover").waitFor();
   await setName(second, "FinalCheckpoint");
-  await first.locator("#cloud-device-takeover").click();
-  await second.locator("#cloud-device").getByText(/已由另一台裝置接管/).waitFor({timeout: 8000});
-  await first.locator("#cloud-device").waitFor({state: "hidden"});
+  await watchDialog(first);
+  await first.locator('#sp-login-panel input[name="password"]').press("Enter");
+  await movedAway(second).waitFor({timeout: 8000});
+  await first.locator("#charselect:not(.hidden)").waitFor({timeout: 8000});
+  await blocker.waitFor({state: "visible"});
+  await first.waitForTimeout(4500); // a full sync cycle: the paused device must not take play back
+  assert.ok(await movedAway(second).isVisible());
+  assert.equal(await first.evaluate(() => window.sawDeviceDialog), false);
   assert.equal(await storedName(first), "FinalCheckpoint");
   assert.equal(row.save.data[charactersKey][0].name, "FinalCheckpoint");
   await first.context().close();
   await second.locator("#cloud-device-takeover").click();
-  await second.getByRole("button", {name: "從雲端接管"}).waitFor({timeout: 9000});
+  await second.keyboard.press("Escape");
   assert.ok(await blocker.isVisible());
-  await second.locator("#cloud-device-takeover").click();
-  await blocker.waitFor({state: "hidden"});
+  await blocker.waitFor({state: "hidden", timeout: 9000}); // the closed device never answers
   assert.equal(await storedName(second), "FinalCheckpoint");
+
+  console.log("Returning from the background without a device dialog");
+  const playDialog = second.locator("#cloud-device");
+  const setHidden = hidden => second.evaluate(value => {
+    Object.defineProperty(document, "visibilityState", {configurable: true, get: () => value ? "hidden" : "visible"});
+    Object.defineProperty(document, "hidden", {configurable: true, get: () => value});
+    if (!value) {
+      const now = Date.now.bind(Date), away = 5 * 60000;
+      Date.now = () => now() + away;
+    }
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await setHidden(true);
+  let answer;
+  const held = new Promise(resolve => { answer = resolve; });
+  await second.route("**/rpc/ro_cloud_claim", async route => { await held; await route.fallback(); });
+  await setHidden(false);
+  assert.ok(await playDialog.evaluate(dialog => dialog.matches(":modal")), "the page stays locked until confirmed");
+  assert.ok(await playDialog.isHidden(), "the player sees no dialog");
+  assert.equal(await playDialog.evaluate(dialog => getComputedStyle(dialog, "::backdrop").visibility), "hidden");
+  assert.equal(await second.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest("button, #cloud-device") ?? null), null);
+  answer();
+  await second.waitForFunction(() => !document.getElementById("cloud-device").open, null, {timeout: 3500});
+  await second.unroute("**/rpc/ro_cloud_claim");
+  // With no answer at all, the dialog has to explain the pause.
+  await setHidden(true);
+  await second.route("**/rpc/ro_cloud_claim", route => route.abort());
+  await setHidden(false);
+  assert.ok(await playDialog.isHidden());
+  await playDialog.getByText("同步中…").waitFor({timeout: 3000});
+  assert.equal(await playDialog.locator("button:visible, .ro-title:visible").count(), 0, "only a line of text");
+  await blocker.getByText(/請重新連線/).waitFor({timeout: 13000});
+  await second.unroute("**/rpc/ro_cloud_claim");
+  await blocker.getByRole("button", {name: "重試"}).click();
+  await blocker.waitFor({state: "hidden"});
+
+  console.log("Going from the phone to the computer and back during a run");
+  await second.locator("#slots").getByText(original).first().click(); // setName does not redraw the slot
+  await second.locator("#btn-play").click();
+  await second.locator("#charselect.hidden").waitFor({state: "attached"});
+  await watchDialog(second);
+  await second.evaluate(() => addEventListener("pagehide", () => {
+    sessionStorage.setItem("saw-device-dialog", String(window.sawDeviceDialog));
+  }));
+  await setHidden(true);
+  device = randomUUID();
+  lease = randomUUID();
+  row = {...row, revision: randomUUID(), save: structuredClone(row.save)};
+  row.save.data[charactersKey][0].name = "PlayedOnComputer";
+  notify("moved", randomUUID());
+  await setHidden(false);
+  await second.locator("#charselect:not(.hidden) #slots").getByText("PlayedOnComputer").waitFor({timeout: 30000});
+  assert.equal(await storedName(second), "PlayedOnComputer");
+  assert.equal(await second.evaluate(() => sessionStorage.getItem("saw-device-dialog")), "false");
+  await blocker.waitFor({state: "hidden"});
+  await second.context().close();
 }
 
 async function checkPasswordLogin(panel) {
@@ -1688,6 +1825,8 @@ try {
   await verifyPlayerMail(base);
   console.log("Checking lost save responses and a subsequent cross-device conflict during play");
   await verifyProtectedSync(base);
+  console.log("Keeping play paused while another tab prevents the cloud save from loading");
+  await verifyBlockedCloudLoad(base);
   console.log("Preserving unsynced changes from a linked legacy save at upgrade");
   await verifyLegacySlots(base);
   console.log("Testing whole-save import, cancel, reload, preview changes and explicit cloud replacement");

@@ -59,15 +59,27 @@ try {
     assert.ok(!paths.includes("/standalone-town.js"));
     assert.ok(!paths.includes("/standalone-party-chat.js"), "party chat loads when joining a battle");
     assert.ok(!paths.includes("/build/collision.wasm"), "no collision download on the title screen");
-    assert.ok(metrics.decodedBytes <= 9_000_000, "decoded title byte budget exceeded");
+    assert.ok(!paths.some(path => /\/pk-arena\/(?!index\.js)/.test(path)), "the PK arena loads when its NPC is asked");
+    assert.ok(metrics.decodedBytes <= 9_100_000, "decoded title byte budget exceeded");
     // 126: the Snow Festival module (standalone-xmas.js) registers its stage at startup.
     // 127: its cards (standalone-xmas-cards.js) register with the other monster cards.
-    // 128: the Dark Lord raid (standalone-dark-lord-raid.js) and Brazilian labels
+    // 128: the raid menus (standalone-raid-menu.js) and Brazilian labels
     // (standalone-pt-br.js) are both imported by the party UI.
     // 129: the Abyss Lake stage and its cards (standalone-abyss-lake.js). The rules of its raid load with the run.
     assert.ok(!paths.includes("/standalone-abyss-raid.js"), "raid rules load when the run starts");
+    assert.ok(!paths.includes("/standalone-dark-lord-raid.js"), "raid battles load when the run starts");
+    assert.ok(!paths.includes("/standalone-raid-threat.js"), "threat rings load with the raid HUD");
     // 130: battle pacing (standalone-battle-pace.js) is shared by the engine and the renderer.
-    assert.ok(metrics.requests <= 130, "title request budget exceeded");
+    // 131: the Sphinx Dungeon B5 stage and its cards (standalone-sphinx.js).
+    // 132: the title and character screens pace their own drawing (standalone-idle-ticker.js).
+    // 133: the per-skill auto-cast switch (standalone-skill-toggle.js) is part of the engine.
+    // 134: the costume MOD (extensions/costumes/index.js) registers its hooks at startup.
+    // 135: the Turtle Island stage and its cards (standalone-turtle-island.js).
+    // 136: translated release notes (release-translations.json) are kept out of release.json.
+    // 137: the PK arena MOD (extensions/pk-arena/index.js) registers its NPC.
+    // 138: the librarian MOD (extensions/guide/index.js) registers its Wiki page at startup.
+    assert.ok(!paths.some(path => /^\/extensions\/guide\/(?!index\.js)/.test(path)), "the librarian's page loads when it is opened");
+    assert.ok(metrics.requests <= 138, "title request budget exceeded");
     // Worker responses can appear as already decompressed in Resource Timing.
     if (serviceWorkers === "block") assert.ok(metrics.bytes <= 4_000_000, "compressed title byte budget exceeded");
     console.log(metrics);
