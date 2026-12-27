@@ -1,4 +1,4 @@
-import { uiText } from "./standalone-pt-br.js";
+import { uiText } from "./standalone-ui-text.js";
 import {DUEL_CAPABILITY} from "./standalone-duel-protocol.js";
 import {PVP_RULES_VERSION,PVP_CAPABILITY,PVP_TRIP,currentPvpRoom} from "./standalone-pvp-protocol.js";
 import {PARTY_VERSION, PARTY_LIMIT, PARTY_DEFAULT_TRIP, partyText, validRoomCode, validatePartyProfile} from "./standalone-party-protocol.js";
@@ -9,6 +9,7 @@ const messages = {
   shared_boss_full:"世界王的地圖目前坐不下整隊，隊伍尚未進場，請稍後再出發。",
   shared_boss_mates_full:"隊友所在的地圖目前滿了，請稍後再試。",
   pk_arena_closed:"PK 場目前未開放。",
+  pk_arena_hours:"PK 場的公開場現在沒有開放。填房號隨時可以進場，或等開放後再出發，時段請問 PK 場管理員。",
   pk_arena_full:"這個 PK 場房間坐不下整隊，隊伍尚未進場。請換一個房號，或稍後再出發。",
   pk_arena_team_full:"PK 場一隊最多 3 人。",
   pk_arena_level:"你的戰力高於隊友這一場的級別，請等他們回來後再一起出發。",
@@ -96,6 +97,17 @@ export function waitingPartyBattle(serverUrl, name, storage=sessionStore(), now=
   return left>5000 && left<=value.hold ? {...value,left} : null;
 }
 
+export const loadPartyConfig=configLoader=>configLoader?configLoader():fetch(new URL("./standalone-party-config.json",import.meta.url)).then(r=>r.json());
+
+// The central plaza asks this on entry: a party battle this tab dropped out of
+// (a reload, a lost connection) that the south gate can still take it back to.
+export async function waitingStandalonePartyBattle(name,{configLoader=null}={}) {
+  try{
+    const config=await loadPartyConfig(configLoader);
+    return config?.enabled===true ? waitingPartyBattle(config.serverUrl,name) : null;
+  }catch{return null;}
+}
+
 // One heartbeat tick. Only a ping left unanswered for 12 s counts against the
 // connection: a background tab's timer may tick once a minute, long after the
 // last reply arrived, and that alone is not a dead connection.
@@ -103,6 +115,37 @@ export function partyHeartbeat(now, lastPacketAt, pingSentAt) {
   const waiting=pingSentAt>0&&lastPacketAt<pingSentAt;
   if(waiting&&now-pingSentAt>12000)return {offline:true,pingSentAt};
   return {offline:false,pingSentAt:waiting?pingSentAt:now};
+}
+
+// Three players at 350% can exceed 4,000 updates during a horde. Leave room
+// under both the relay's per-array limit and its 40,000-node JSON budget.
+const BATTLE_ROWS_PER_PACKET = 3000;
+const mobFields = ["n", "u", "d", "g", "pn", "pg"];
+const hitFields = ["c", "h", "x", "z"];
+function sendBattleData(raw, data) {
+  const fields = data.k === "mobs" ? mobFields : data.k === "hits" ? hitFields : null;
+  if (!fields) return raw({t:"run", d:data});
+  let rows = 0;
+  for (const key of fields) rows += data[key]?.length ?? 0;
+  if (rows <= BATTLE_ROWS_PER_PACKET) return raw({t:"run", d:data});
+
+  // Preserve applyMobs / hits order across WebSocket messages. Only the
+  // final packet carries the clock, rewards and other once-per-frame data.
+  const tail = {...data};
+  while (rows > BATTLE_ROWS_PER_PACKET) {
+    const part = data.k === "mobs" ? {k:"mobs", n:[], u:[], d:[], g:[]} : {k:"hits", h:[]};
+    let space = BATTLE_ROWS_PER_PACKET;
+    for (const key of fields) {
+      if (!tail[key]?.length) continue;
+      part[key] = tail[key].slice(0, space);
+      tail[key] = tail[key].slice(part[key].length);
+      space -= part[key].length;
+      if (!space) break;
+    }
+    if (!raw({t:"run", d:part})) return false;
+    rows -= BATTLE_ROWS_PER_PACKET;
+  }
+  return raw({t:"run", d:tail});
 }
 
 export async function openParty({serverUrl,profile,code=null,trip=PARTY_DEFAULT_TRIP,mode="coop",teamSize=2,pvpRules="fair",quick=false,seats=0,requestSignal=null,saved=null,onRoom=()=>{},onStart=()=>{},onHunt=()=>{},onStatus=()=>{},onError=()=>{},onChat=()=>{},WebSocketImpl=globalThis.WebSocket,fetchImpl=globalThis.fetch,documentImpl=globalThis.document,storage=sessionStore()}) {
@@ -191,6 +234,12 @@ export async function openParty({serverUrl,profile,code=null,trip=PARTY_DEFAULT_
         // Before the room update: a member at the gate reports being back from any older hunt.
         if(message.hunt){room=message.room;hunted(message.hunt);}
         update(message.room);status("online");
+        if(message.battlePass && room.mode==="pvp" && room.pvpRules==="fair"){
+          const current=socket;
+          void import("./standalone-guilds.js").then(m=>m.requestBattlePass()).then(token=>{
+            if(token&&current===socket&&online())raw({t:"battlePass",token});
+          }).catch(()=>{});
+        }
         reportsAway=message.away===true;if(documentImpl?.visibilityState==="hidden")reportAway();
         if(callbacks&&room.phase!=="lobby")raw({t:"runReady"});
         else if(!callbacks&&afterRun&&room.phase==="finished")raw({t:"lobby"});
@@ -330,7 +379,7 @@ export async function openParty({serverUrl,profile,code=null,trip=PARTY_DEFAULT_
       // party, and closing it (battle teardown) keeps the party together.
       const current=()=>callbacks===handlers;
       return Object.freeze({get online(){return current()&&online()&&runJoined;},
-        send:data=>current()&&online()&&runJoined&&room.phase==="running"&&raw({t:"run",d:data}),
+        send:data=>current()&&online()&&runJoined&&room.phase==="running"&&sendBattleData(raw,data),
         shareLoot:data=>current()&&online()&&runJoined&&room.phase==="running"&&raw({t:"loot",d:data}),
         say:text=>current()&&online()&&runJoined&&raw({t:"chat",text:partyText(text,160)}),
         close:()=>{if(current())close();},

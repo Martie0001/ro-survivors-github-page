@@ -102,7 +102,11 @@ try {
     }
     if (id==="more") assert.ok(await detail.locator(".wk-ach").count() >= 158);
     if (id==="stages") {
-      assert.equal(await detail.locator(".wk-map").count(),24);
+      assert.equal(await detail.locator(".wk-map").count(),25);
+      const ice = detail.locator('[data-wk-key="ice_dun03"]');
+      assert.match(await ice.innerText(),/烏龜將軍.*GS 730/);
+      assert.deepEqual(await ice.locator(".wk-spawn time").allTextContents(),["3:00","6:00","9:00"]);
+      assert.equal(await ice.getAttribute("data-quick"),"true");
       const hall = detail.locator('[data-wk-key="gl_knt01"]');
       assert.equal(await hall.count(),1);
       assert.match(await hall.innerText(),/闇●獵人.*GS 580/);
@@ -249,6 +253,13 @@ try {
   assert.match(await hallCard.innerText(),/Dark Hunter/);
   await hallCard.locator('[data-target="alice-guide"]').click();
   assert.match(await detail.locator(".wk-found").innerText(),/Alice and Aliza/i);
+  // Every quality in the discovery chart has a line, a colour and an odd below it. Relics are gear only.
+  await chapter("curves");
+  await detail.locator('[data-curve="disc"]').click();
+  assert.deepEqual(await detail.locator("#wk-curve .wk-legend span").allTextContents(), ["Rare", "Epic", "Legendary"]);
+  assert.equal(await detail.locator("#wk-curve polyline").count(), 3);
+  assert.equal(await detail.locator('#wk-curve [stroke="undefined"]').count(), 0);
+  if (process.env.CHART_SHOT) await detail.locator("#wk-curve").screenshot({ path: process.env.CHART_SHOT });
   await chapter("run");
   assert.equal(await detail.getByText("Difficulty settings",{exact:true}).count(),1);
   await search.fill("timeholder");

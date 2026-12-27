@@ -62,10 +62,23 @@ def connected_mask(mask):
 
 @dataclass(frozen=True)
 class MapCrop:
-    """Half-open, north-up GAT rectangles. Keep scenery around the playable rooms."""
+    """Half-open, north-up GAT rectangles. Keep scenery around the playable rooms.
+    outside: brightness of the ground out of the rooms, to show where open land ends."""
     bounds: tuple
     rooms: tuple
     start: tuple
+    outside: float = 1
+
+    def dim(self, shadow):
+        # The ground's shading has 6 × 6 pixels per GND tile, so 3 per GAT cell.
+        if self.outside == 1:
+            return shadow
+        x0, y0, _, _ = self.bounds
+        inside = np.zeros_like(shadow)
+        for left, top, right, bottom in self.rooms:
+            inside[(top-y0)*3:(bottom-y0)*3, (left-x0)*3:(right-x0)*3] = 255
+        soft = np.asarray(Image.fromarray(inside).filter(ImageFilter.GaussianBlur(5)))/255
+        return np.round(shadow*(self.outside+(1-self.outside)*soft)).astype(np.uint8)
 
     def walkable(self, mask):
         kept = np.zeros_like(mask)
@@ -243,7 +256,7 @@ def hides_floor(item, radius, mask, heights, zoom, pitch=56):
     return np.count_nonzero(np.hypot(columns-x, rows-(y-north)) < radius*abs(item["scale"][0])*2/zoom) > 4
 
 
-def build_map(client, target, name="moc_pryd06", map_id="pyramid", *, crop=None, minimap_path=None, light_models=(), hidden_models=(), drop_black=False, plan=None, start=None, water=False, canopy_models=()):
+def build_map(client, target, name="moc_pryd06", map_id="pyramid", *, crop=None, minimap_path=None, light_models=(), hidden_models=(), drop_black=False, plan=None, start=None, water=False, canopy_models=(), reshape=None):
     """light_models: RSM file names whose instances become night lights (map.json "lights").
     hidden_models: RSM file names left out of the map, such as lamps that hang between the camera and the floor.
     drop_black: leave out ground, walls and model faces painted plain black. They fade rocks into a
@@ -251,11 +264,16 @@ def build_map(client, target, name="moc_pryd06", map_id="pyramid", *, crop=None,
     plan: a FloorPlan that joins several native maps instead of reading `name`.
     start: the spawn cell of an uncropped map.
     water: also import the native water plane and its 32 animation frames.
-    canopy_models: RSM file names of treetops. Those that hide walkable floor are left out."""
+    canopy_models: RSM file names of treetops. Those that hide walkable floor are left out.
+    reshape: an object that edits the native ground, cells, props and minimap before the crop."""
     target.mkdir(parents=True)
     if plan and (crop or minimap_path):
         raise ValueError("A floor plan can't be cropped")
     parts,ground = plan.ground(client) if plan else (None,read_ground(client,name))
+    if reshape:
+        native = read_collision(client,name,ground)
+        models,flames,lighting = read_world(client.read(f"data/{name}.rsw"))
+        ground,cells_raw,models = reshape.apply(ground,native,models)
     width,height,zoom = ground.width,ground.height,ground.zoom
     textures,lightmaps,surfaces,cubes = ground.textures,ground.lightmaps,ground.surfaces,ground.cubes
     count = len(textures)
@@ -318,13 +336,13 @@ def build_map(client, target, name="moc_pryd06", map_id="pyramid", *, crop=None,
     cells.tofile(target/"cells.bin")
     heights.tofile(target/"heights.bin")
     np.asarray(walls,dtype="<f4").tofile(target/"walls.bin")
-    save_png(Image.fromarray(shadow),target/"shadow.png")
+    save_png(Image.fromarray(crop.dim(shadow) if crop else shadow),target/"shadow.png")
     save_png(Image.fromarray(light),target/"light.png")
 
     if plan:
         raw,mask,connected,discarded = plan.collision(client,parts)
     else:
-        raw = read_collision(client,name,ground)
+        raw = cells_raw if reshape else read_collision(client,name,ground)
         gh,gw = raw.shape
         walkable = walkable_cells(raw)
         if crop:
@@ -333,7 +351,10 @@ def build_map(client, target, name="moc_pryd06", map_id="pyramid", *, crop=None,
         mask,connected,discarded = connected_mask(walkable)
     mask.tofile(target/"walk.bin")
     raw["heights"][:,:,[2,3,0,1]].astype("<f4").tofile(target/"altitude.bin")
-    instances,fires,lighting = plan.world(client,parts) if plan else read_world(client.read(f"data/{name}.rsw"))
+    if reshape:
+        instances,fires = models,flames
+    else:
+        instances,fires,lighting = plan.world(client,parts) if plan else read_world(client.read(f"data/{name}.rsw"))
     if plan:
         start = plan.start
     elif crop:
@@ -359,7 +380,9 @@ def build_map(client, target, name="moc_pryd06", map_id="pyramid", *, crop=None,
     else:
         minimap_source = minimap_file(name)
         minimap = client.image(minimap_source,transparent=True)
-        if crop:
+        if reshape:
+            minimap = reshape.minimap(minimap, mask)
+        elif crop:
             minimap = crop.minimap(minimap, mask, gw, gh)
         save_png(minimap,target/"minimap.png",source_metadata(minimap_source))
     instances = [item for item in instances if item["file"].replace("\\","/").split("/")[-1] not in hidden_models]
@@ -413,12 +436,14 @@ def build_map(client, target, name="moc_pryd06", map_id="pyramid", *, crop=None,
                           for part,(floor,left,top) in zip(parts,plan.floors)]} if plan else {}),
             **({"sourceBoundsGAT":crop.bounds,"playableRoomsGAT":crop.rooms} if crop else {}),
             **({"treetopsOverFloor":left_out} if canopy_models else {}),
+            **({"reshaped":reshape.report} if reshape else {}),
             "discardedDisconnectedCells":discarded,"models":len(models),"instances":len(instances)}
 
 
 def build_sprite(client,name,target,manifest,source=None,effect=False,sound_files=None,
-                 folder="pyramid",truecolor=False,states=None,front_only=False):
-    """front_only keeps only the first (south-facing) direction: for NPCs that never turn.
+                 folder="pyramid",truecolor=False,states=None,front_only=False,clips=None):
+    """clips: {state: (action group, first step, last step)}, extra states cut from a longer native action.
+    front_only keeps only the first (south-facing) direction: for NPCs that never turn.
     The lobby picks dirs[dir % len(dirs)], so a one-direction sheet works for any facing."""
     # Pet atlases sit directly in sprites/ while map actors are in sprites/<map>/.
     assets_root = target.parent if target.name == "sprites" else target.parent.parent
@@ -432,12 +457,14 @@ def build_sprite(client,name,target,manifest,source=None,effect=False,sound_file
     if states is None:
         states = ("a0",) if effect else ("idle","walk","attack","hurt","die")
     rendered,lookup,exported = [],{},{}
-    for group,state in enumerate(states):
+    cuts = [(state,group,0,None) for group,state in enumerate(states)]
+    cuts += [(state,group,first,last+1) for state,(group,first,last) in (clips or {}).items()]
+    for state,group,first,end in cuts:
         dirs,events = [],{}
         for direction in range(1 if front_only else directions):
             action = actions[group*directions+direction]
             sequence = []
-            for step,(layers,sound) in enumerate(action["frames"]):
+            for step,(layers,sound) in enumerate(action["frames"][first:end]):
                 parts = []
                 for layer in layers:
                     if layer["index"] < 0:

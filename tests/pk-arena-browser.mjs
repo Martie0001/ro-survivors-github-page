@@ -1,28 +1,43 @@
 // The PK arena with five real browsers against a local battle service, all from the
 // South Gate: a party of two and players on their own, skill cards, everyone on one map, target lock and skill priority,
-// defeats and revivals, a reconnect, and a save that stays as it was.
+// defeats and revivals, a reconnect, and a save that stays as it was. Two parts run side by
+// side, each with its own service and browser: "gate" (the NPC, opening hours and public
+// rooms) and "arena" (the party and the fight). Name one of them to run it alone.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { battleAccounts } from "./fixtures/battle-artifacts.mjs";
 import { createPartyServer } from "../server/party-server.mjs";
 import { createPkArena } from "../server/pk-arena.mjs";
-import { pkNid } from "../ro-survivors-frontend-2026-12-02/extensions/pk-arena/protocol.js";
+import { pkKit } from "../server/pk-arena-kit.mjs";
+import { PK_HALL, pkNid } from "../ro-survivors-frontend-2026-12-02/extensions/pk-arena/protocol.js";
 import { townRealtimeFixture } from "./fixtures/town-realtime.mjs";
 
+const PARTS = ["gate", "arena"], part = process.argv[2];
+if (!part) {
+  const codes = await Promise.all(PARTS.map(name => new Promise(resolve => spawn(process.execPath, [fileURLToPath(import.meta.url), name], { stdio: "inherit" }).once("exit", code => resolve(code ?? 1)))));
+  process.exit(codes.some(Boolean) ? 1 : 0);
+}
+assert.ok(PARTS.includes(part), "gate or arena");
 const repo = new URL("../", import.meta.url), results = fileURLToPath(new URL("test-results/pk-arena/", repo));
 await mkdir(results, { recursive: true });
 const frontend = new URL("ro-survivors-frontend-2026-12-02/", repo);
 const main = await readFile(new URL("build/main-B5fPZH1M.js", frontend), "utf8");
 const chrome = process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const pkArena = createPkArena({}), app = createPartyServer({ pkArena }), base = await app.listen();
+// At the gate the arena's clock stands still at 20:29:20 in Taiwan until the opening hours are checked.
+let pkClock = () => (24 + 20 - 8) * 36e5 + (29 * 60 + 20) * 1000;
+const artifactService=battleAccounts();
+const pkArena = createPkArena({ now: () => pkClock() }), app = createPartyServer({ pkArena, artifactService }), base = await app.listen();
+function openAllDay() { const { version } = pkArena.manage("gm", { mode: "read" }); pkArena.manage("gm", { mode: "now", version, rules: { openFrom: 0, openUntil: 0 } }); pkClock = Date.now; }
+if (part === "arena") openAllDay();
 const town = JSON.parse(await readFile(new URL("standalone-town-config.json", frontend), "utf8")); town.chatRelay = { enabled: false };
 const bus = await townRealtimeFixture();
 const server = spawn("python3", ["serve_local.py", "--no-browser", "--port", "0", "--party-server", base], { cwd: fileURLToPath(repo) });
 const HEROES = [
-  { name: "騎士甲", job: "swordsman", promotion: "knight", weapon: 1105, pet: "poring", early: true },
+  { name: "騎士甲", job: "swordsman", promotion: "knight", weapon: 1105, pet: "poring" },
   { name: "巫師乙", job: "mage", promotion: "wizard", weapon: 1601, pet: "" },
   { name: "獵人丙", job: "archer", promotion: "hunter", weapon: 1708, pet: "" },
   { name: "祭司丁", job: "acolyte", promotion: "priest", weapon: 1504, pet: "" },
@@ -76,6 +91,7 @@ async function open(url, hero, viewport = { width: 1280, height: 850 }, extra = 
     headers["content-security-policy"] = headers["content-security-policy"].replace("connect-src 'self'", `connect-src 'self' ${bus.address}`);
     await route.fulfill({ response, headers });
   });
+  if(part==="arena"&&hero===HEROES[0])await artifactService.borrower(page);
   // The test can cut this player's connection to the arena.
   const link = { down: false, open: new Set() };
   await page.routeWebSocket(/\/pk-arena\/socket$/, ws => { if (link.down) return void ws.close({ code: 1011 }); ws.connectToServer(); link.open.add(ws); });
@@ -130,13 +146,29 @@ try {
   browser = await chromium.launch({ ...(existsSync(chrome) ? { executablePath: chrome } : {}), headless: true,
     args: ["--enable-unsafe-swiftshader", "--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"] });
 
+  // Two parts that share nothing, so that they can run side by side.
+  if (part === "gate") {
   // --- The NPC and the registration window
-  const a = await open(url, HEROES[0]), before = await a.page.evaluate(() => window.pkTest.saved());
+  const opening = open(url, HEROES[4]); opening.catch(() => {}); // The next player's game loads meanwhile.
+  const a = await open(url, { ...HEROES[0], early: true });
   const prompt = await openNpc(a); await a.shot("npc"); await prompt.click();
+  const status = a.page.locator("#pka-entry-status"), pick = a.page.locator("#pka-entry-pick");
+  await status.filter({ hasText: "公開場今晚 20:30 開放。填房號現在就能進場" }).waitFor(); assert.match(await a.page.locator("#pka-entry-hours").innerText(), /20:30–23:00/);
+  assert.equal(await pick.isDisabled(), true); await a.shot("entry-closed");
+  await a.page.locator("#pka-entry-code").fill("ROOM"); assert.equal(await pick.isDisabled(), false, "a room code works all day");
+  await a.page.locator("#pka-entry-code").fill(""); assert.equal(await pick.isDisabled(), true);
+  pkClock = () => (24 + 20 - 8) * 36e5 + (30 * 60 + 5) * 1000; // The window notices by itself.
+  await status.filter({ hasText: "公開場開放中，開放到 23:00" }).waitFor(); assert.equal(await pick.isDisabled(), false);
+  await a.page.locator("#pka-entry-close").click();
+  await a.page.locator(".town-war-news").filter({ hasText: "PK 場開放了" }).waitFor({ timeout: 60000 }); await a.shot("gate-call");
+  await a.page.locator("#lobby-chat").filter({ hasText: "【PK 場開放了】找 PK 場管理員報名，開放到 23:00" }).waitFor();
+  openAllDay();
+  check("public rooms open at their hour: the window and the gate say so");
+  await (await openNpc(a)).click();
   await a.page.locator("#pka-entry-status").filter({ hasText: "開放中" }).waitFor();
   assert.equal(await a.page.locator("#pka-entry-last").isVisible(), false, "nothing to take again yet");
   const power = await a.page.evaluate(() => window.pkTest.power()); assert.ok(power > 0 && power < 2000, String(power));
-  assert.match(await a.page.locator("#pka-entry-level").innerText(), new RegExp(`你的戰力 ${power}，公開場會進「未滿 2000」`));
+  assert.match(await a.page.locator("#pka-entry-level").innerText(), new RegExp(`你的戰力（裝備分數）${power}，公開場會進「未滿 2000」`));
   await a.shot("entry");
   await a.page.setViewportSize({ width: 390, height: 844 }); await a.shot("entry-phone"); await a.page.setViewportSize({ width: 1280, height: 850 });
   await a.page.locator("#pka-entry-code").fill("<b>"); await a.page.locator("#pka-entry-pick").click();
@@ -146,6 +178,50 @@ try {
   await a.page.locator("#pka-entry-close").click();
   check("the town NPC opens the registration window");
 
+  // --- From the fountain plaza through the South Gate into the public room, and back.
+  // Stronger players are in public rooms already: this one gets a room of their own level.
+  const knight = { job: "knight", gender: "m", hair: 1, hairColor: 0, cloth: 0, equip: {} };
+  const strong = [2100, 2600].map((value, i) => pkArena.join({ token: `strong-player-${i}-token`, kit: { ...pkKit(knight, { level: 80, stats: { str: 60, agi: 30, vit: 50, int: 1, dex: 40, luk: 1 }, talents: {}, spec: null, awakened: false, gear: [["weapon", 1105, 3, 3, 5, [], [], []]], pet: null }), power: value }, profile: { name: "高手" + i, look: knight }, send() {}, close() {} }).player);
+  const friend = pkArena.join({ token: "friend-with-a-code-token", code: "ROOM", kit: strong[0].kit, profile: { name: "朋友", look: knight }, send() {}, close() {} }).player;
+  const e = await opening;
+  await e.page.locator('#south-gate-town[data-connection="online"]').waitFor({ timeout: 60000 });
+  await e.page.waitForTimeout(500); const gatePrompt = await openNpc(e); await e.page.waitForTimeout(500); await e.shot("south-gate");
+  await gatePrompt.click(); await e.page.locator("#pka-entry-status").filter({ hasText: "填房號的場有 1 人" }).waitFor();
+  assert.deepEqual(await e.page.locator("#pka-entry-crowds div").allInnerTexts().then(all => all.map(text => text.replace(/\s+/g, " "))), ["未滿 2000 0 人", "2000–2499 1 人", "2500 以上 1 人"]);
+  assert.match(await e.page.locator("#pka-entry-crowds .own").innerText(), /未滿 2000/); await e.shot("entry-crowds"); e.link.down = true; await e.page.locator("#pka-entry-pick:not(:disabled)").click();
+  // The hall from the first picture on, also while the service has not answered yet: never the city around it.
+  const inHall = () => e.page.evaluate(({ x0, x1, y0, y1 }) => { const { player } = window.pkTest.world(); return player.x >= x0 && player.x <= x1 && player.y >= y0 && player.y <= y1 && Math.hypot(player.view.x - player.x, player.view.y - player.y) < 40; }, PK_HALL);
+  await e.page.locator("#pka-notice").filter({ hasText: "正在連線到 PK 場" }).waitFor({ timeout: 60000 }); assert.ok(await inHall()); await e.page.waitForTimeout(300); await e.shot("connecting"); e.link.down = false;
+  await skillWindow(e); assert.ok(await inHall()); await e.shot("choosing"); check("the wait for the service is in the hall, not in the city");
+  await autoPicks(e);
+  await e.page.waitForFunction(() => window.pkTest.arena()?.state.entered, null, { timeout: 60000 });
+  assert.equal(pkArena.rooms.size, 4, "the public room is another room"); assert.equal(seat("商人戊").room.players.size, 1);
+  assert.deepEqual(pkArena.status().levels, [1, 1, 1]); await e.page.locator("#pka-board").filter({ hasText: "戰力 未滿 2000" }).waitFor();
+  await e.page.waitForFunction(() => window.pkTest.world().hp > 0 && !/0 \/ 0/.test(document.querySelector("#hud").innerText.replace(/\d+ \/ [1-9]\d*/g, "")), null, { timeout: 10000 }); await e.page.waitForTimeout(300); await e.shot("public");
+  for (const player of [...strong, friend]) pkArena.leave(player, true);
+  await e.page.keyboard.press("Escape"); await e.page.locator("#btn-quit").click();
+  await e.page.locator('#south-gate-town[data-connection="online"]').waitFor({ timeout: 60000 });
+  await e.page.locator("#npc-dialog").filter({ hasText: "本場戰績" }).waitFor();
+  await until(() => pkArena.rooms.size === 0);
+  check("public rooms are split by power");
+  check("the NPC stands only at the South Gate, and leads to the public room and back");
+
+  // --- Leaving while down does not save the wait, and the window names the seconds in force
+  await e.page.locator("#npc-dialog button", { hasText: "確定" }).click();
+  const { version, rules } = pkArena.manage("gm", { mode: "read" }); assert.equal(pkArena.manage("gm", { mode: "now", version, rules: { ...rules, respawn: 9, respawnStep: 0, respawnMax: 9 } }).error, undefined);
+  await (await openNpc(e)).click(); await e.page.locator("#pka-entry").filter({ hasText: "倒下後 9 秒復活。" }).waitFor();
+  await e.page.locator("#pka-entry-last:not(:disabled)").click(); await until(() => seat("商人戊")?.ready, 60000);
+  Object.assign(seat("商人戊"), { hp: 0, deaths: 2, respawn: Date.now() + 30000 }); await until(async () => (await e.state()).entered);
+  await e.page.keyboard.press("Escape"); await e.page.locator("#btn-quit").click(); await atGate(e); await e.page.locator("#npc-dialog button", { hasText: "確定" }).click();
+  await (await openNpc(e)).click(); await e.page.locator("#pka-entry-last:not(:disabled)").click(); await until(() => seat("商人戊")?.ready, 60000);
+  assert.deepEqual([seat("商人戊").hp, seat("商人戊").deaths], [0, 2]);
+  await e.page.locator("#pka-down").filter({ hasText: /\d+ 秒後復活/ }).waitFor(); await e.page.waitForTimeout(400);
+  assert.ok(await e.page.evaluate(() => { const { player } = window.pkTest.world(); return Math.hypot(player.view.x - player.x, player.view.y - player.y) < 40; }), "the body lies where the player is"); await e.shot("down-after-return");
+  await until(async () => { const state = await e.state(); return !state.dead && state.hp > 0; }, 40000); assert.equal(await e.page.locator("#pka-down").isVisible(), false);
+  assert.equal(await e.page.evaluate(() => window.pkTest.world().state), "playing"); await e.shot("up-after-return");
+  check("coming back while down shows the rest of the wait, then the player gets up");
+  } else {
+  const a = await open(url, HEROES[0]), [before, power] = await a.page.evaluate(async () => [await window.pkTest.saved(), window.pkTest.power()]);
   // --- The party system decides who is on a team. The priest plays on a phone.
   const d = await open(url, HEROES[3], { width: 390, height: 844 }, { isMobile: true, hasTouch: true });
   await Promise.all([atGate(a), atGate(d)]);
@@ -211,6 +287,29 @@ try {
   assert.deepEqual(["騎士甲", "祭司丁", "巫師乙", "獵人丙"].map(name => seat(name).team), ["A", "A", null, null]);
   await b.page.locator("#pka-board li", { hasText: "[A 隊] 騎士甲" }).waitFor();
   check("four players see each other in one room; only the party member is an ally");
+  const knight=seat("騎士甲"),withoutBoots=knight.mhp;
+  const originalPace=await a.page.evaluate(()=>window.pkTest.world().stats.speedMult);
+  artifactService.item=2410;
+  await a.page.waitForFunction(()=>window.pkTest.world().guildArtifact===2410);
+  await b.page.waitForFunction(()=>[...window.pkTest.world().guildPeers.values()].some(p=>p.avatar?.player?.sprite.guildOutfit?.item===2410));
+  assert.equal(knight.mhp,Math.round(withoutBoots*1.12));
+  assert.equal(await a.page.evaluate(()=>window.pkTest.world().stats.maxHp),knight.mhp);
+  assert.ok(Math.abs(await a.page.evaluate(()=>window.pkTest.world().stats.speedMult)-originalPace*1.12)<1e-6);
+  assert.equal(await b.page.evaluate(()=>window.pkTest.world().guildArtifact),undefined);
+  artifactService.item=1530;
+  await a.page.waitForFunction(()=>window.pkTest.world().player.sprite.guildOutfit?.parts?.weapon&&window.pkTest.world().guildArtifact===1530);
+  await b.page.waitForFunction(()=>[...window.pkTest.world().guildPeers.values()].some(p=>p.avatar?.player?.sprite.guildOutfit?.item===1530));
+  artifactService.item=undefined;
+  await a.page.waitForFunction(()=>!window.pkTest.world().guildArtifact&&!window.pkTest.world().player.sprite.guildOutfit);
+  assert.equal(knight.mhp,withoutBoots);
+  check("verified PK boots and hammer, opponent appearance and live rental removal");
+  // Zoomed out, the minimap spans 90 walk cells from (25, 12). It shows the hall, not the city of the map's own picture.
+  const [hallway, wall, carpet] = await a.page.evaluate(cells => {
+    const canvas = document.querySelector("#minimap canvas"), at = (cell, start) => Math.floor((cell - start + .5) / 90 * canvas.width);
+    return cells.map(([x, y]) => [...canvas.getContext("2d").getImageData(at(x, 25), at(y, 12), 1, 1).data].slice(0, 3));
+  }, [[62, 84], [56, 94], [70, 94]]);
+  assert.deepEqual([hallway, wall, carpet], [[193, 176, 151], [37, 48, 68], [193, 176, 151]]);
+  await a.shot("minimap"); check("the minimap shows the hall's floor and walls");
   // The party's chat goes on in the arena, and only there.
   await a.page.locator("#chat-input").fill("wasd 補我一下"); const stand = await a.page.evaluate(() => window.pkTest.world().player.x); await a.page.locator("#chat-input").press("Enter");
   await d.page.locator("#chat-log").filter({ hasText: "補我一下" }).waitFor({ state: "attached" });
@@ -247,12 +346,21 @@ try {
     await until(async () => (await b.state()).locked === seat("獵人丙").id);
     assert.match(await b.page.locator("#pka-target").innerText(), /獵人丙/);
     assert.equal(await b.page.evaluate(() => window.pkTest.world().movePath), null, "the click did not also walk");
+    const ring = await b.page.waitForFunction(() => {
+      const g = window.pkTest.world(), { people, locked } = g.modScene.state;
+      const { view } = people.find(p => p.id === locked).avatar.player;
+      return g.world3d.groundSprites.find(r => r.visible && r.size === 86 && r.x === view.x && r.y === view.y);
+    });
     await b.shot("locked");
     const aimed = await b.page.evaluate(() => { const g = window.pkTest.world(); return [g.nearestEnemies(1, 600)[0], g.priorityEnemies(1, 600)[0], g.priorityEnemiesOrVisible(1, 600)[0], g.randomEnemiesOrVisible(1, 600)[0], g.randomVisibleEnemies(1)[0], g.clusterSpot(90).e, g.clusterTargets(1, 90)[0], g.strongestVisibleEnemies(1)[0], g.nearestEnemy(600), g.clusterTarget()].map(e => e.nid); });
     assert.deepEqual(aimed, Array(10).fill(pkNid(seat("獵人丙").id)));
     // A skill keeps the target its cast began with: let those from before the lock finish.
     await b.page.evaluate(async () => { const g = window.pkTest.world(), begun = [...g.casts]; while (begun.some(cast => g.casts.includes(cast))) await new Promise(resolve => setTimeout(resolve, 30)); });
     await b.page.waitForTimeout(300);
+    assert.deepEqual(await b.page.evaluate(name => {
+      const canvas = document.querySelector("#minimap canvas"), { avatar } = window.pkTest.arena().state.people.find(p => p.name === name), at = (value, start) => Math.floor((value / 32 - start) / 90 * canvas.width);
+      return [...canvas.getContext("2d").getImageData(at(avatar.x, 25), at(avatar.y, 12), 1, 1).data].slice(0, 3);
+    }, "獵人丙"), [255, 210, 62], "the locked player is the yellow dot on the minimap");
     log.length = casts.length = 0;
     await until(() => casts.filter(cast => cast.from === "巫師乙").length >= 12, 40000);
     const aims = casts.filter(cast => cast.from === "巫師乙"); console.log("wizard casts, hunter locked:", aims.map(cast => `${cast.skill}>${cast.to}@${cast.away}`).join(" "));
@@ -275,7 +383,13 @@ try {
     await b.page.evaluate(() => { window.pkTest.world().movePath = null; });
     await put(b, 2000, 1600); await b.page.waitForTimeout(400);
     await b.page.locator("#pka-target button").click(); assert.equal((await b.state()).locked, null);
+    await b.page.waitForFunction(r => !r.visible, ring);
     await b.page.keyboard.press("Tab"); assert.equal((await b.state()).locked, seat("騎士甲").id);
+    await b.page.waitForFunction(r => {
+      const { people, locked } = window.pkTest.arena().state, { view } = people.find(p => p.id === locked).avatar.player;
+      return r.visible && r.mesh.position.x === view.x && r.mesh.position.z === view.y;
+    }, ring);
+    check("the same ground marker follows the new player's feet and hides on unlock");
     await b.page.locator("#pka-target button").click(); assert.equal((await b.state()).locked, null);
     await b.page.locator("#pka-board button", { hasText: "獵人丙" }).click(); assert.equal((await b.state()).locked, seat("獵人丙").id);
     // Allies cannot be locked.
@@ -310,11 +424,25 @@ try {
   // --- A dropped connection: same place, same score, still locked
   const slot = seat("巫師乙").id, target = (await b.state()).locked, deaths = seat("巫師乙").deaths;
   for (const p of [...pkArena.rooms.values()][0].players.values()) p.protect = Infinity;
+  const totals = [...seat("巫師乙").damage.values()];
+  assert.ok(totals.length >= 2);
+  const damage = () => b.page.evaluate(() => {
+    const g = window.pkTest.world();
+    return [...g.dmgLog].map(([id, parts]) => [id, parts.get("Golpe"), g.dmgMax.get(id + "|Golpe")]);
+  });
+  await b.page.keyboard.press("k");
+  await until(async () => await b.page.locator("#dps .dps-row").count() === totals.length);
+  assert.deepEqual(await damage(), totals);
+  assert.equal(await b.page.locator("#dps .dps-empty").count(), 0);
+  assert.doesNotMatch(await b.page.locator("#dps").innerText(), /其他/);
+  await b.shot("damage"); await b.page.keyboard.press("k");
   b.link.down = true; for (const ws of b.link.open) await ws.close({ code: 1011 }).catch(() => {});
   await b.page.locator("#pka-notice").filter({ hasText: "重新連線中" }).waitFor(); await b.shot("lost");
   b.link.down = false;
   await until(async () => (await b.state()).online, 15000);
   assert.deepEqual([(await b.state()).id, (await b.state()).locked, seat("巫師乙").deaths], [slot, target, deaths]);
+  assert.deepEqual(await damage(), totals);
+  check("the damage panel matches the server per skill, including after reconnect");
   check("a dropped player returns to the same place, score and lock");
   // Defeated, dropped, and revived before the connection is back.
   const fallen = seat("巫師乙");
@@ -350,8 +478,7 @@ try {
   assert.equal(pulled, 0); assert.ok(walked > 400, String(walked)); walker.send = send; clearInterval(peace);
   check("walking at full speed is never pulled back, stunned or not");
 
-  // --- Leaving from the pause menu, and nothing written to the save. The next player's game loads meanwhile.
-  const opening = open(url, HEROES[4]); opening.catch(() => {});
+  // --- Leaving from the pause menu, and nothing written to the save
   await a.page.keyboard.press("Escape");
   await a.page.locator("#btn-quit").filter({ hasText: "離開 PK 場" }).waitFor(); await a.shot("pause");
   await a.page.locator("#btn-quit").click();
@@ -388,43 +515,10 @@ try {
   assert.equal(seat("騎士甲").team, seat("祭司丁").team);
   check("the party stays together afterwards and can go again");
 
-  // --- From the fountain plaza through the South Gate into the public room, and back.
-  // Stronger players are in public rooms already: this one gets a room of their own level.
-  const strong = [2100, 2600].map((value, i) => pkArena.join({ token: `strong-player-${i}-token`, kit: { ...seat("祭司丁").kit, power: value }, profile: { name: "高手" + i, look: { job: "knight", gender: "m", hair: 1, hairColor: 0, cloth: 0, equip: {} } }, send() {}, close() {} }).player);
-  const e = await opening;
-  await e.page.locator('#south-gate-town[data-connection="online"]').waitFor({ timeout: 60000 });
-  await e.page.waitForTimeout(500); const gatePrompt = await openNpc(e); await e.page.waitForTimeout(500); await e.shot("south-gate");
-  await gatePrompt.click(); await e.page.locator("#pka-entry-status").filter({ hasText: "你的級別 0 人" }).waitFor(); await e.page.locator("#pka-entry-pick:not(:disabled)").click();
-  await skillWindow(e); await autoPicks(e);
-  await e.page.waitForFunction(() => window.pkTest.arena()?.state.entered, null, { timeout: 60000 });
-  assert.equal(pkArena.rooms.size, 4, "the public room is another room"); assert.equal(seat("商人戊").room.players.size, 1);
-  assert.deepEqual(pkArena.status().levels, [1, 1, 1]); await e.page.locator("#pka-board").filter({ hasText: "戰力 未滿 2000" }).waitFor();
-  await e.page.waitForFunction(() => window.pkTest.world().hp > 0 && !/0 \/ 0/.test(document.querySelector("#hud").innerText.replace(/\d+ \/ [1-9]\d*/g, "")), null, { timeout: 10000 }); await e.page.waitForTimeout(300); await e.shot("public");
-  for (const player of strong) pkArena.leave(player, true);
-  await e.page.keyboard.press("Escape"); await e.page.locator("#btn-quit").click();
-  await e.page.locator('#south-gate-town[data-connection="online"]').waitFor({ timeout: 60000 });
-  await e.page.locator("#npc-dialog").filter({ hasText: "本場戰績" }).waitFor();
-  await until(() => pkArena.rooms.size === 1);
-  check("public rooms are split by power");
-  check("the NPC stands only at the South Gate, and leads to the public room and back");
-
-  // --- Leaving while down does not save the wait, and the window names the seconds in force
-  await e.page.locator("#npc-dialog button", { hasText: "確定" }).click();
-  const { version, rules } = pkArena.manage("gm", { mode: "read" }); assert.equal(pkArena.manage("gm", { mode: "now", version, rules: { ...rules, respawn: 9, respawnStep: 0, respawnMax: 9 } }).error, undefined);
-  await (await openNpc(e)).click(); await e.page.locator("#pka-entry").filter({ hasText: "倒下後 9 秒復活。" }).waitFor();
-  await e.page.locator("#pka-entry-last:not(:disabled)").click(); await until(() => seat("商人戊")?.ready, 60000);
-  Object.assign(seat("商人戊"), { hp: 0, deaths: 2, respawn: Date.now() + 30000 }); await until(async () => (await e.state()).entered);
-  await e.page.keyboard.press("Escape"); await e.page.locator("#btn-quit").click(); await atGate(e); await e.page.locator("#npc-dialog button", { hasText: "確定" }).click();
-  await (await openNpc(e)).click(); await e.page.locator("#pka-entry-last:not(:disabled)").click(); await until(() => seat("商人戊")?.ready, 60000);
-  assert.deepEqual([seat("商人戊").hp, seat("商人戊").deaths], [0, 2]);
-  await e.page.locator("#pka-down").filter({ hasText: /\d+ 秒後復活/ }).waitFor(); await e.page.waitForTimeout(400);
-  assert.ok(await e.page.evaluate(() => { const { player } = window.pkTest.world(); return Math.hypot(player.view.x - player.x, player.view.y - player.y) < 40; }), "the body lies where the player is"); await e.shot("down-after-return");
-  await until(async () => { const state = await e.state(); return !state.dead && state.hp > 0; }, 40000); assert.equal(await e.page.locator("#pka-down").isVisible(), false);
-  assert.equal(await e.page.evaluate(() => window.pkTest.world().state), "playing"); await e.shot("up-after-return");
-  check("coming back while down shows the rest of the wait, then the player gets up");
+  }
   assert.deepEqual(errors, []);
 } finally {
-  console.log({ errors, checks: checks.length });
+  console.log({ part, errors, checks: checks.length });
   server.kill();
   // Chrome sometimes never reports that it has closed. Leaving ends it as well.
   const closed = await Promise.race([Promise.resolve(browser?.close()).then(() => true), new Promise(resolve => setTimeout(resolve, 15000, false))]);

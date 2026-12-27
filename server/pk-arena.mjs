@@ -15,10 +15,10 @@ import {
   PK_PROTOCOL, PK_CAP, PK_TEAM_CAP, PK_LEVELS, PK_BATTLE_LEVEL, PK_TICK_MS, PK_PROTECT_MS, PK_COMBAT_MS, PK_OFFLINE_MS, PK_SEAT_MS,
   PK_MAX_ACTIONS, PK_REACH, PK_MAP, PK_CELL, PK_WIDTH, PK_HALL, PK_SPAWNS,
   PK_IN, PK_DOWN, PK_SAFE, PK_HELD, PK_AWAY, PK_HIT, PK_MISS, PK_HEAL, PK_REVIVE,
-  pkLevel, pkPicks, pkSeed, pkTag, pkToken,
+  pkHours, pkLevel, pkPicks, pkSeed, pkTag, pkToken,
 } from "../ro-survivors-frontend-2026-12-02/extensions/pk-arena/protocol.js";
 import { validatePartyProfile } from "../ro-survivors-frontend-2026-12-02/standalone-party-protocol.js";
-import { createWarCombat, prepareCombat, train } from "./guild-war-combat.mjs";
+import { createWarCombat, prepareCombat, train, artifactPace, setBattleArtifact, battleArtifact } from "./guild-war-combat.mjs";
 import { WALK_START, slowDown, walkCredit, walkRate } from "./walking.mjs";
 import { createPkSettings } from "./pk-arena-settings.mjs";
 import { pkKit } from "./pk-arena-kit.mjs";
@@ -53,7 +53,7 @@ function createRoom(id, code, level, { now, random, cap, settings, depart }) {
     for (const p of players.values()) if (p !== except && p.online) p.send(text);
   }
   const alive = p => p.ready && p.hp > 0;
-  const row = p => [p.id, p.name, p.shown, p.team, p.kills, p.deaths, p.streak, p.ready ? 1 : 0, p.mhp];
+  const row = p => [p.id, p.name, p.shown, p.team, p.kills, p.deaths, p.streak, p.ready ? 1 : 0, p.mhp, battleArtifact(p) ?? 0];
   const held = (p, at) => p.effects.stun?.until > at;
   const state = (p, at) => (p.ready ? PK_IN : 0) | (p.ready && p.hp <= 0 ? PK_DOWN : 0) | (p.protect > at ? PK_SAFE : 0) | (held(p, at) ? PK_HELD : 0) | (p.online ? 0 : PK_AWAY);
 
@@ -71,7 +71,16 @@ function createRoom(id, code, level, { now, random, cap, settings, depart }) {
     else if (kind === "control") { const target = players.get(detail.to); if (target) { target.dirty = true; slowDown(target, now(), detail.slow); say(target, { t: "hold", stun: detail.stun, slow: detail.slow }); } }
   }
   const targets = (p, at) => [...players.values()].filter(q => alive(q) && q.protect <= at && q.guild !== p.guild);
-  const combat = createWarCombat({ players, targets, level: () => PK_BATTLE_LEVEL, random, record, strike });
+  // The public hit numbers are rounded and merged by victim. Keep exact, private
+  // per-skill totals instead, including the largest hit on any one victim.
+  function onDamage(p, skill, amount) {
+    const row = p.damage.get(skill) ?? [skill, 0, 0];
+    row[1] += amount;
+    row[2] = Math.max(row[2], amount);
+    p.damage.set(skill, row);
+    p.changedDamage.add(row);
+  }
+  const combat = createWarCombat({ players, targets, level: () => PK_BATTLE_LEVEL, random, record, strike, onDamage });
 
   // The guild war's rule: a few percent of a skill's damage reach a player, and one
   // attacker takes at most a burst (400 HP) and then so much a second (200) from one
@@ -135,6 +144,7 @@ function createRoom(id, code, level, { now, random, cap, settings, depart }) {
       // What the guild war's combat works with.
       look: { job: kit.job }, build: kit.build, stats: kit.stats, body: kit.body, skillMods: kit.skillMods, skills: [], picks: [], fields: {}, effects: {},
       ready: false, hp: 0, mhp: kit.stats.mhp,
+      damage: before?.token === token ? before.damage : new Map(), changedDamage: new Set(),
       // The war takes one copy of a card, so one Osiris. Several would be several lives here.
       revive: Math.min(before?.revive ?? 1, kit.stats.revives || 0), x: PK_SPAWNS[0][0], y: PK_SPAWNS[0][1], f: 0, life: 0, respawn: before?.respawn ?? 0, share: before?.share ?? 1, protect: 0,
       lastMove: at, moveCredit: 0, movedAt: 0, putAt: 0, offAt: 0, slowed: null, kills: 0, deaths: before?.deaths ?? 0, streak: 0, best: 0, lastHitBy: null, lastHitAt: 0, dirty: true };
@@ -142,11 +152,18 @@ function createRoom(id, code, level, { now, random, cap, settings, depart }) {
     shout({ t: "join", p: row(p) }, p);
     return p;
   }
+  function setArtifact(p,item) {
+    if (players.get(p.id)!==p || !setBattleArtifact(p,item)) return;
+    if(p.ready)p.pace=walkRate(artifactPace(p,p.kit.pace),p.skills);
+    p.dirty=true;
+    shout({t:"artifact",id:p.id,item:battleArtifact(p)??0,mhp:p.mhp,hp:Math.ceil(p.hp)});
+  }
   function welcome(p) {
     const { kit } = p, { pool, fixed, max } = kit.select([]), at = now();
     say(p, { t: "welcome", me: p.id, room: { id, code, level }, cap, team: p.team, entered: p.ready, skills: p.skills, x: p.x, y: p.y, life: p.life, hp: Math.ceil(p.hp),
       dead: p.ready && p.hp <= 0 ? Math.max(0, p.respawn - at) : 0, cooldowns: p.ready ? waits(p, at) : {},
       kit: { power: kit.power, basic: kit.basic, mhp: p.mhp, pool, fixed, max, dropped: kit.dropped },
+      damage: [...p.damage.values()],
       players: [...players.values()].map(row), lives: [...players.values()].map(o => [o.id, o.life]) });
     for (const other of players.values()) other.dirty = true;
   }
@@ -182,7 +199,7 @@ function createRoom(id, code, level, { now, random, cap, settings, depart }) {
     prepareCombat(p, at, true);
     if (!picks.every((choice, index) => train(p, PK_BATTLE_LEVEL, index, choice))) { say(p, { t: "again" }); return true; }
     p.ready = true; p.cooldowns = {};
-    p.pace = walkRate(p.kit.pace, p.skills);
+    p.pace = walkRate(artifactPace(p,p.kit.pace), p.skills);
     shout({ t: "enter", id: p.id }, p);
     // Still waiting to get up again: leaving and coming back does not shorten that.
     if (p.respawn > at) { p.hp = 0; p.dirty = true; welcome(p); return true; }
@@ -237,6 +254,10 @@ function createRoom(id, code, level, { now, random, cap, settings, depart }) {
       if (p.hp <= 0) { if (at >= p.respawn) place(p, at); }
       else { const { hp } = p; combat.step(p, at); if (Math.ceil(hp) !== Math.ceil(p.hp)) p.dirty = true; }
       if (p.told !== state(p, at)) p.dirty = true;
+      if (p.changedDamage.size) {
+        say(p, { t: "damage", rows: [...p.changedDamage] });
+        p.changedDamage.clear();
+      }
     }
     const all = ticks % REFRESH_TICKS === 0, rows = [];
     for (const p of players.values()) if (p.ready && (p.dirty || all)) {
@@ -249,7 +270,7 @@ function createRoom(id, code, level, { now, random, cap, settings, depart }) {
     // A forgotten allowance starts full again, so keep it until it would have refilled.
     if (all) for (const [key, budget] of budgets) if (at - budget.at > 1000 * settings.rules.pvpBurst / settings.rules.pvpRefill) budgets.delete(key);
   }
-  return { id, code, level, players, join, welcome, remove, handle, tick, say };
+  return { id, code, level, players, join, welcome, setArtifact, remove, handle, tick, say };
 }
 
 // file: where the administrators' settings are kept.
@@ -282,6 +303,10 @@ export function createPkArena({ now = Date.now, random = Math.random, cap = PK_C
     return [...rooms.values()].filter(room => room.code === null && room.level === level && taken(room) + size <= cap)
       .sort((a, b) => taken(b) - taken(a) || a.id - b.id)[0] ?? open(null, level);
   }
+  // The public rooms have opening hours, a room code works all day. The hours only close the
+  // door: whoever is inside, or on the way in with the party, may stay as long as they like.
+  const hours = () => pkHours(settings.rules.openFrom, settings.rules.openUntil, now());
+  const shut = code => code === null && !hours().open;
   function settle(party, room) {
     const used = new Set([...room.players.values()].map(p => p.team));
     for (const other of parties.values()) if (other !== party && other.room === room && other.tickets.some(active)) used.add(other.team);
@@ -303,7 +328,7 @@ export function createPkArena({ now = Date.now, random = Math.random, cap = PK_C
   const gone = [];
   function depart(p) {
     const at = now(), down = p.respawn > at;
-    if (p.ready) gone.push({ at, token: p.token, address: p.address, kills: p.kills, deaths: p.deaths, revive: p.revive, respawn: down ? p.respawn : 0, share: down || p.hp <= 0 ? 1 : p.hp / p.mhp });
+    if (p.ready) gone.push({ at, token: p.token, address: p.address, kills: p.kills, deaths: p.deaths, damage: p.damage, revive: p.revive, respawn: down ? p.respawn : 0, share: down || p.hp <= 0 ? 1 : p.hp / p.mhp });
   }
   function returning(token, address) {
     const recent = gone.filter(old => now() - old.at < PK_SEAT_MS), own = recent.find(old => old.token === token);
@@ -334,7 +359,7 @@ export function createPkArena({ now = Date.now, random = Math.random, cap = PK_C
     status() {
       const online = list => list.reduce((sum, room) => sum + [...room.players.values()].filter(p => p.online).length, 0), all = [...rooms.values()];
       return { v: PK_PROTOCOL, cap, rooms: rooms.size, players: online(all), levels: [0, ...PK_LEVELS].map((_, level) => online(all.filter(room => room.level === level))),
-        respawn: [settings.rules.respawn, settings.rules.respawnStep, settings.rules.respawnMax] };
+        respawn: [settings.rules.respawn, settings.rules.respawnStep, settings.rules.respawnMax], hours: hours() };
     },
     // Places for a whole party in one room, or none at all: {tickets} or {error}.
     // owner names the party; asking again gives up what it still held.
@@ -342,6 +367,7 @@ export function createPkArena({ now = Date.now, random = Math.random, cap = PK_C
     reserve(owner, size, code = null, power = 0) {
       if (parties.has(owner)) disband(parties.get(owner));
       if (size > PK_TEAM_CAP) return { error: "team_full" };
+      if (shut(pkTag(code) ?? null)) return { error: "hours" };
       const level = pkLevel(power), room = place(pkTag(code) ?? null, level, size);
       if (!room) return { error: "full" };
       const party = { owner, code: room.code, level, tickets: [] };
@@ -380,10 +406,13 @@ export function createPkArena({ now = Date.now, random = Math.random, cap = PK_C
       if (seat && !seat.gone) {
         // The same battle after a dropped connection: HP, score, place and gear stay.
         if (seat.online) { seat.online = false; seat.close("replaced"); }
+        seat.room.setArtifact(seat,undefined);
         Object.assign(seat, { send, close, online: true, done: false, awayAt: 0, seenAt: now(), lastMove: now(), dirty: true });
         seat.room.welcome(seat);
         return { player: seat };
       }
+      // Somebody whose connection was gone for longer still comes back, after closing time too.
+      if (ticket === null && shut(code) && (!seat || seat.done)) return { error: "hours" };
       let pass = null, room;
       // One person could otherwise take every place, or bring a crowd against one player.
       const mine = ticket === null ? null : tickets.get(ticket)?.player;
@@ -416,6 +445,7 @@ export function createPkArena({ now = Date.now, random = Math.random, cap = PK_C
     // done: the player chose to leave. Otherwise the body stays for a moment.
     leave(player, done = false) {
       if (!player.online || player.gone) return;
+      player.room.setArtifact(player,undefined);
       player.online = false; player.awayAt = now(); player.dirty = true; player.done = done;
       if (done || !player.ready) { player.gone = true; drop(player); }
     },
@@ -435,7 +465,7 @@ export function pkNetwork(address) {
   return (tail ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill("0"), ...tail] : head).slice(0, 4).join(":") + "::/64";
 }
 
-export function mountPkArena(arena, { allowedOrigin, limited, clientAddress, joinsPerMinute = 60 }) {
+export function mountPkArena(arena, { allowedOrigin, limited, clientAddress, artifacts, joinsPerMinute = 60 }) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 16384, perMessageDeflate: false });
   const ticker = setInterval(() => arena.tick(), PK_TICK_MS);
   ticker.unref();
@@ -472,6 +502,12 @@ export function mountPkArena(arena, { allowedOrigin, limited, clientAddress, joi
       if (allowance < 0) return dismiss("rate");
       let message; try { message = binary ? null : JSON.parse(raw.toString()); } catch { message = null; }
       if (!message || typeof message !== "object") return dismiss("bad_request");
+      if (player && message.t==="battlePass") {
+        const mine=player;
+        void artifacts?.claim(ws,message.token,()=>player===mine && mine.online && !mine.gone && ws.readyState===WebSocket.OPEN,
+          item=>{if(player===mine)mine.room.setArtifact(mine,item);});
+        return;
+      }
       if (player) { if (!arena.handle(player, message)) dismiss("bad_request"); return; }
       if (message.t !== "hello") return;
       if (message.v !== PK_PROTOCOL) return dismiss("version");
@@ -490,6 +526,7 @@ export function mountPkArena(arena, { allowedOrigin, limited, clientAddress, joi
         close(reason) { player = null; dismiss(reason); } });
       if (result.error) return dismiss(result.error);
       player = result.player;
+      if (artifacts) ws.send(JSON.stringify({t:"battlePass"}));
     });
   }
   return { upgrade, status: arena.status,

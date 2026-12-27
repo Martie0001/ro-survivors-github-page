@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { PARTY_DIFF_LIMITS } from "../ro-survivors-frontend-2026-12-02/standalone-party-protocol.js";
 import { nextEnemySpeed } from "../ro-survivors-frontend-2026-12-02/standalone-battle-controls.js";
 import { extraEnemySpawnFactor } from "../ro-survivors-frontend-2026-12-02/standalone-battle-controls.js";
 import { enemySpeedLimit } from "../ro-survivors-frontend-2026-12-02/standalone-battle-controls.js";
@@ -7,7 +8,7 @@ import { battleSpeedOptions } from "../ro-survivors-frontend-2026-12-02/standalo
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { nextBattleSpeed, resolveBattleAutoChoice, canSimplifyBattleDrop, battleControlKeys, pickSkillDeity, wantsAutoDeity, wantsAutoSell, readAutoSell } from "../ro-survivors-frontend-2026-12-02/standalone-battle-controls.js";
-import { createBattleEffects } from "../ro-survivors-frontend-2026-12-02/standalone-battle-effects.js";
+import { createBattleEffects, renderWithoutEffects } from "../ro-survivors-frontend-2026-12-02/standalone-battle-effects.js";
 
 function battleEffects(options = {}) {
   const settings = { fxQuality:"high", resolution:"high", fpsCap:false, fpsLimit:60, ...options };
@@ -37,6 +38,28 @@ test("consecutive slow seconds lower effects one level at a time and longer smoo
   assert.equal(run(16, 63 * 6), "high");
   assert.deepEqual(changes, ["mid", "low", "mid", "high"]);
   assert.equal(settings.resolution, "high");
+});
+
+test("off stays manual across speed changes and automatic quality never drops below low", () => {
+  const {effects, update, run, changes} = battleEffects({fxQuality:"off"});
+  run(50, 180);
+  update({fpsCap:true, fpsLimit:60});
+  assert.equal(run(16, 800), "off");
+  effects.reset();
+  assert.equal(effects.preferred, "off");
+  assert.deepEqual(changes, []);
+  update({fxQuality:"high"});
+  assert.equal(run(50, 240), "low");
+  assert.equal(run(16, 800), "high");
+});
+
+test("off keeps warning and loot meshes and restores visibility after drawing", () => {
+  const warning = {visible:true}, loot = {visible:true}, spark = {visible:true}, inactive = {visible:false};
+  const scene = {children:[warning, loot, spark, inactive]};
+  const visibility = () => scene.children.map(node => node.visible);
+  const renderer = {render() { assert.deepEqual(visibility(), [true,true,false,false]); }};
+  renderWithoutEffects({scene, keep:new WeakSet([warning,loot]), renderer});
+  assert.deepEqual(visibility(), [true,true,true,false]);
 });
 
 test("brief stalls, interruptions and changes to the FPS cap break a streak", () => {
@@ -165,13 +188,13 @@ test("extended speed is limited to the local solo mode; original spawning and lo
 
   // Exercise the difficulty code shipped in the packed game rather than a copy.
   const source=readFileSync(new URL("../ro-survivors-frontend-2026-12-02/build/main-B5fPZH1M.js",import.meta.url),"utf8");
-  const start=source.lastIndexOf("const ",source.indexOf("MN=2.5,Fi=["));
+  const start=source.indexOf("const _2=");
   const end=source.indexOf("const hn=78",start);
   assert.ok(start>=0&&end>start);
-  const makeDifficulty = new Function("Yv","Br","isStandaloneGame","battleSpeedOptions","enemySpeedLimit",
+  const makeDifficulty = new Function("Yv","Br","isStandaloneGame","battleSpeedOptions","enemySpeedLimit","PARTY_DIFF_LIMITS",
     source.slice(start,end)+";return {An,Sn,DT};");
-  const local=makeDifficulty(()=>{},[],()=>true,battleSpeedOptions,enemySpeedLimit);
-  const online=makeDifficulty(()=>{},[],()=>false,battleSpeedOptions,enemySpeedLimit);
+  const local=makeDifficulty(()=>{},[],()=>true,battleSpeedOptions,enemySpeedLimit,PARTY_DIFF_LIMITS);
+  const online=makeDifficulty(()=>{},[],()=>false,battleSpeedOptions,enemySpeedLimit,PARTY_DIFF_LIMITS);
   const all={count:3.5,damage:1.75,hp:2.5,speed:1.75,events:2.5,pace:5};
   assert.equal(local.Sn(all,true).pace,5);
   assert.equal(local.Sn({...all,speed:5},true).speed,5);
