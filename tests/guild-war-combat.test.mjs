@@ -8,16 +8,19 @@ import {createWarCombat,prepareCombat,train,warSkillDamageMultiplier} from "../s
 import {defaults} from "../server/guild-war-settings.mjs";
 import {ADVANCED_SKILL_EFFECT_EXPECTATIONS} from "./advanced-skill-effect-expectations.mjs";
 import {profiles} from "../server/guild-war-data.mjs";
-import {WAR_PROTOCOL,freshBuild,equipWeapon,warStats,CENTER,METAL_HP,WAR_MONSTERS,WAR_ACTIONS,WAR_WEAPONS,WAR_TALENTS,WAR_JOBS} from "../ro-survivors-frontend-2026-12-02/standalone-guild-war-rules.js";
+import {WAR_PROTOCOL,freshBuild as newBuild,warBaseStats,equipWeapon,warStats,CENTER,METAL_HP,WAR_MONSTERS,WAR_ACTIONS,WAR_WEAPONS,WAR_TALENTS,WAR_JOBS} from "../ro-survivors-frontend-2026-12-02/standalone-guild-war-rules.js";
 import {advancedDamageScale,isAdvancedSkill} from "../ro-survivors-frontend-2026-12-02/standalone-advanced-skills.js";
 import {levelHand,addLevel,chestHand,addChest} from "../ro-survivors-frontend-2026-12-02/standalone-guild-war-rolls.js";
 
+// Keep the combat reference values independent of the character used to join.
+const freshBuild=job=>newBuild(job,{level:60,stats:warBaseStats(30)});
 const soldier=()=>({...freshBuild("swordsman"),skills:["bash","magnum","endure","hp_recovery"]});
 const user=(seat,guild=seat)=>({guild,seat,name:guild,emblem:1});
 const hero=job=>({name:"test",look:{job,gender:"f"}});
 function battle(t,{file,initial=defaults}={}){
-  let at=0,roll=.5,arena;
-  const start=()=>arena=createGuildWar({now:()=>at,random:()=>typeof roll==="function"?roll():roll,file,initial});
+  let at=0,roll=.5,arena,players;
+  const start=()=>arena=createGuildWar({now:()=>at,random:()=>typeof roll==="function"?roll():roll,file,initial,
+    combatFactory(context){players=context.players;return createWarCombat(context);}});
   start();
   t.after(()=>{arena.close();if(file)rmSync(dirname(file),{recursive:true,force:true});});
   function enter(seat,job="swordsman",build=soldier(),guild=seat,reconnect=false){
@@ -29,7 +32,7 @@ function battle(t,{file,initial=defaults}={}){
     return {...joined,send,cast:(skill,q,extra={})=>send({actions:[{skill,target:q?.id,life:q?.spawn[6],...extra}]}),
       hp:()=>arena.tick().entities.find(row=>row[0]===joined.id)[3]};
   }
-  return {enter,get arena(){return arena;},tick:()=>arena.tick(),time:n=>{at=n;},roll:n=>{roll=n;},
+  return {enter,place:(id,x,y)=>Object.assign(players.get(id),{x,y}),get arena(){return arena;},tick:()=>arena.tick(),time:n=>{at=n;},roll:n=>{roll=n;},
     restart:patch=>{arena.close();if(patch)patch();start();}};
 }
 function journal(){
@@ -231,7 +234,7 @@ test("a cooldown card boosts only its own siege attack, without changing PK dama
   assert.deepEqual(war.hits,[Math.round(raw[0]*1.07),Math.round(raw[1]*1.2*1.10)]);
   assert.deepEqual(war.cooldowns,pk.cooldowns);
   assert.equal(war.healed,pk.healed);
-  assert.ok(Math.abs(war.healed-1260*.12*1.08)<1e-9);
+  assert.ok(Math.abs(war.healed-warStats(job,build).mhp*.12*1.08)<1e-9);
 });
 
 test("Spiral Pierce still respects the PvP burst cap after its siege bonuses",t=>{
@@ -307,7 +310,8 @@ test("Martyr pays 5% HP once, keeps the original base and gets the advanced rank
   g.time(2500);
   paladin.cast("advanced_martyr",target);
   const spent=paladin.spawn[3]*.05;
-  assert.equal(paladin.spawn[3]-paladin.hp(),spent);
+  // Shown HP is rounded up.
+  assert.equal(paladin.spawn[3]-paladin.hp(),Math.floor(spent));
   // The standard crusader has 132 ATK and 30 STR. Mastery and card rank are independent.
   const melee=(1+.045*((132+3*30)/15.46)**2)*1.25;
   const raw=Math.round((78+spent*2)*melee*1.08*1.10);
@@ -366,17 +370,49 @@ test("no cross-map, allied, protected, unlearned or stale-life damage and no mul
   g.time(5000);far.cast("bash",a);
   assert.equal(a.hp(),a.spawn[3]);
 });
+test("a target out of reach passes the skill to the nearest enemy, a target in reach keeps it",t=>{
+  const g=battle(t),a=g.enter("a"),near=g.enter("b"),far=g.enter("c");
+  g.time(2500);
+  g.place(near.id,1000,1000);g.place(a.id,1040,1000);g.place(far.id,1100,1000);
+  a.cast("bash",far);
+  assert.ok(far.hp()<far.spawn[3]);
+  assert.equal(near.hp(),near.spawn[3]);
+  g.time(9000);
+  g.place(far.id,1700,1000);
+  const hp=far.hp();
+  a.cast("bash",far);
+  assert.equal(far.hp(),hp);
+  assert.ok(near.hp()<near.spawn[3]);
+});
+test("a skill saved for the metal is not cast from too far away, heals and basic attacks still are",t=>{
+  const g=battle(t),a=g.enter("a"),near=g.enter("b"),priest=g.enter("d","priest",freshBuild("priest"),"a");
+  g.time(2500);
+  const metal={target:0,life:g.tick().epoch};
+  g.place(a.id,CENTER.x+400,CENTER.y);g.place(near.id,CENTER.x+430,CENTER.y);g.place(priest.id,CENTER.x+400,CENTER.y+20);
+  const wait=a.cast("bash",null,metal);
+  assert.equal(near.hp(),near.spawn[3]);
+  assert.equal(wait.cooldowns.bash,undefined,"the skill stays ready");
+  assert.ok(wait.reach.bash>0&&wait.reach.bash<400);
+  assert.equal(wait.reach.endure,undefined,"buffs never wait");
+  assert.equal(priest.cast("heal",null,metal).reach.heal,undefined);
+  a.cast("atk_sword",null,metal);
+  assert.ok(near.hp()<near.spawn[3],"the basic attack hits whoever stands close");
+  const before=g.tick().hp;
+  g.place(a.id,CENTER.x+50,CENTER.y);
+  a.cast("bash",null,metal);
+  assert.ok(g.tick().hp<before);
+});
 test("real monster contact uses server range, defense and attack timer without a host victim report",t=>{
   const file=journal(),g=battle(t,{file});
   g.enter("a");
   const snapshot=JSON.parse(readFileSync(file));
   // A fresh deterministic gate is chosen by the engine at the first tick.
-  const seat=snapshot.seats[0][1];
-  seat.x=64.5*32;seat.y=37.5*32;
+  const gate=[64.5*32,37.5*32];
   g.restart(()=>writeFileSync(file,JSON.stringify(snapshot)));
   const game=g,p=game.enter("a","swordsman",soldier(),"a",true);
+  game.place(p.id,...gate);
   const mob=game.tick().entities.find(q=>q[0]<0);
-  assert.deepEqual(mob.slice(1,3),[seat.x,seat.y]);
+  assert.deepEqual(mob.slice(1,3),gate);
   game.time(2500);
   const hit=game.tick().events.find(e=>e.kind==="hurt");
   assert.equal(hit.from,mob[0]);
@@ -448,8 +484,8 @@ test("the dragon cards ward and resist magic from players, and raise the two wiz
   const caster=(job,skill,cards=[])=>({...freshBuild(job),...job==="wizard"?wizard:{},skills:[skill],cards});
   // One hit on a target wearing `cards`. Only draw number `lucky` comes out as `low`.
   // The low PvP rate keeps the target alive, so its HP never caps the hit.
-  function duel(cards,{job="mage",skill="firebolt",own,lucky=-1,low=.5,pvpBurst=defaults.pvpBurst}={}){
-    const g=battle(t,{initial:{...defaults,pvp:10,pvpBurst}});
+  function duel(cards,{job="mage",skill="firebolt",own,lucky=-1,low=.5,pvp=10,pvpBurst=defaults.pvpBurst}={}){
+    const g=battle(t,{initial:{...defaults,pvp,pvpBurst}});
     const a=g.enter("a",job,caster(job,skill,own)),c=g.enter("c",job,caster(job,skill,own));
     const b=g.enter("b","swordsman",{...soldier(),cards});
     const hit=(from,at)=>{
@@ -479,9 +515,9 @@ test("the dragon cards ward and resist magic from players, and raise the two wiz
   assert.equal(duel([4386],{lucky:ward,low:.049}).later(4400).miss,true);
   assert.equal(duel([4386],{lucky:ward,low:.049}).later(4600).miss,false);
   assert.equal(duel([4384],{lucky:spell,low:.079}).later(4400).miss,false);
-  // Meteor Storm now hits the default cap. Give the card comparison room to measure its 8% bonus.
+  // Meteor Storm hits the default cap at 10%. Halve the rate so neither the cap nor the target's HP hides its 8% bonus.
   for(const [skill,factor] of [["meteor_storm",1.08],["firebolt",1]]){
-    const fire=own=>duel([],{job:"wizard",skill,own,pvpBurst:1000}).first.hurt;
+    const fire=own=>duel([],{job:"wizard",skill,own,pvp:5,pvpBurst:1000}).first.hurt;
     assert.ok(Math.abs(fire([4380])/fire([])-factor)<.01,skill);
   }
 });
@@ -506,6 +542,25 @@ test("Phendark's card drains 1% of melee hits on players, not ranged hits or the
   assert.ok(melee.heals[0][0]&&Math.abs(melee.heals[0][1]-.01)<.002,JSON.stringify(melee));
   assert.deepEqual(drain(false,"bash").heals,[]);
   assert.deepEqual(drain(true,"bash","metal").heals,[]);
+});
+
+test("the abbey cards raise damage on players and shorten stuns",t=>{
+  function cast(skill,own=[],worn=[],job="mage"){
+    const g=battle(t,{initial:{...defaults,pvp:60}});
+    const a=g.enter("a",job,{...freshBuild(job),skills:[skill],cards:own}),b=g.enter("b","swordsman",{...soldier(),cards:worn});
+    g.time(2500);
+    a.cast(skill,b);
+    const events=g.tick().events;
+    return {hurt:events.filter(e=>e.kind==="hurt"&&e.to===b.id).reduce((n,e)=>n+e.amount,0),stun:events.find(e=>e.kind==="control"&&e.to===b.id)?.stun};
+  }
+  for(const [card,skill,factor,job] of [[4441,"firebolt",1.06],[4441,"bash",1,"swordsman"],[4438,"soul_strike",1.15],[4438,"firebolt",1],
+    [4435,"firebolt",1.03],[4436,"soul_strike",1.05]]){
+    const plain=cast(skill,[],[],job).hurt,boosted=cast(skill,[card],[],job).hurt;
+    assert.ok(plain>0&&Math.abs(boosted/plain-factor)<.012,JSON.stringify({card,skill,plain,boosted}));
+  }
+  const stun=[[],[4439]].map(worn=>cast("frost_diver",[],worn).stun);
+  assert.ok(stun[0]>0);
+  assert.ok(Math.abs(stun[1]/stun[0]-.7)<1e-9);
 });
 
 test("a healing field uses server ticks and does not grant its effect to an enemy",t=>{
@@ -585,10 +640,9 @@ test("an attack on the Emperium uses the server basic power, current epoch and s
   const file=journal(),g=battle(t,{file});
   g.enter("a");
   const snapshot=JSON.parse(readFileSync(file));
-  const seat=snapshot.seats[0][1];
-  seat.x=CENTER.x;seat.y=CENTER.y+52;
   g.restart(()=>writeFileSync(file,JSON.stringify(snapshot)));
   const a=g.enter("a","swordsman",soldier(),"a",true);
+  g.place(a.id,CENTER.x,CENTER.y+52);
   const attack=life=>a.cast("atk_sword",null,{target:0,life,damage:1e9});
   attack(1);
   assert.equal(g.tick().hp,METAL_HP);
@@ -684,5 +738,23 @@ test("Taekwon kicks, Star Gladiator and Soul Linker skills carry their 6x damage
   for(const [id,damage] of Object.entries(base)){
     const bonus=["warmth_sun","new_moon_kick"].includes(id)?8:6;
     assert.ok(Math.abs(profiles[id].damage-damage*bonus)<1e-5,id);
+  }
+});
+
+for(const siege of [true,false])test((siege?"guild war":"PK")+" Safety Wall lasts until spent and Eternal Wall blocks two more hits",()=>{
+  for(const eternal of [false,true]){
+    const job="priest",build={...freshBuild(job),skills:["safety_wall"],talents:{"priest.0.s2":1,...eternal?{"priest.0.s2af":1}:{}}};
+    const stats=warStats(job,build);
+    const p={id:1,guild:1,look:{job},build,skills:build.skills,stats,mhp:stats.mhp,hp:100,
+      picks:[],rollSeed:0,ready:true,x:0,y:0,fields:{}};
+    prepareCombat(p,0,true);
+    const combat=createWarCombat({siege,players:new Map([[p.id,p]]),targets:()=>[],level:()=>1,random:()=>.9,record(){},strike(){}});
+    combat.cast(p,"safety_wall",null,1000);
+    const hits=eternal?5:3;
+    for(let i=0;i<hits;i++)assert.equal(combat.defend(p,500,16000+i,null),0);
+    assert.ok(combat.defend(p,500,16000+hits,null)>0);
+    combat.cast(p,"safety_wall",null,30000);
+    combat.cast(p,"safety_wall",null,60000);
+    assert.equal(p.effects.safety_wall.charges,hits,"refresh rather than stack");
   }
 });

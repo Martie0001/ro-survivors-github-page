@@ -9,8 +9,9 @@ import {
   PK_IN, PK_DOWN, PK_SAFE, PK_HELD, PK_AWAY, PK_HIT, PK_MISS, PK_HEAL, PK_REVIVE, pkNid,
 } from "./protocol.js";
 import { arenaName } from "../../standalone-world-boss-arena.js";
-import { aimAtLocked, playerAt, createReticle } from "./targets.js";
+import { aimAtLocked, aimAgain, playerAt, nextTarget, onTab, createReticle } from "./targets.js";
 import { bestUpgrade, ordered, saveChoice, skillPlan, stillFits, upgradeHands } from "./picks.js";
+import { battleMessage } from "../../standalone-battle-entry.js";
 import { createHud } from "./hud.js";
 
 const LAG_MS = 150, KEEP_MS = 400, GIVE_UP_MS = 45000, IDLE_MS = 300000, NEAR = 1100;
@@ -40,7 +41,7 @@ function drawFloor({ w, mask }) {
 
 // ticket: this member's place in the party's room. Without one the player is alone.
 // last: the choice to use again, or null to choose anew.
-export function mountArena({ game: g, native, server, code = null, ticket = null, heroId, last = null, WebSocketImpl = globalThis.WebSocket, clock = () => performance.now() }) {
+export function mountArena({ game: g, native, server, entry, code = null, ticket = null, heroId, last = null, WebSocketImpl = globalThis.WebSocket, clock = () => performance.now() }) {
   const people = new Map(), byTarget = new Map(), mates = new Map(), stands = new Map();
   g.guildPeers=people;
   const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), n => (n % 36).toString(36)).join("");
@@ -128,30 +129,20 @@ export function mountArena({ game: g, native, server, code = null, ticket = null
   function lock(peer) {
     const next = !peer || peer === locked || peer.mate ? null : peer;
     if (next === locked) return;
-    locked?.label?.classList.remove("pka-locked");
+    locked?.label?.classList.remove("target-locked");
     locked = next;
-    locked?.label?.classList.add("pka-locked");
-    if (locked) { engaged = true; native.sound("ef_steal", .35); if (hittable(locked)) aimAgain(); }
+    locked?.label?.classList.add("target-locked");
+    if (locked) { engaged = true; native.sound("ef_steal", .35); if (hittable(locked)) aimAgain(g); }
     hud.target(locked); hud.score(standings(), own.id, locked?.id);
   }
-  // Skills that were already being cast turn to the new target as well, if they reach it.
-  function aimAgain() {
-    for (const weapon of g.weapons) if (weapon.isCasting()) { const aim = weapon.aim(g); if (aim) weapon.casting.st.aim = aim; }
-  }
   const onScreen = () => [...people.values()].filter(peer => peer.avatar?.player && !peer.mate && !(peer.state & PK_DOWN)).map(person => ({ person, at: g.world3d.project(person.avatar.x, person.avatar.y) }));
-  // The nearest player first, then the next one with every press.
   function cycle() {
-    const near = onScreen().filter(({ at }) => at.x > 0 && at.y > 0 && at.x < innerWidth && at.y < innerHeight).map(({ person }) => person)
-      .sort((a, b) => Math.hypot(a.avatar.x - g.player.x, a.avatar.y - g.player.y) - Math.hypot(b.avatar.x - g.player.x, b.avatar.y - g.player.y));
-    const next = near[(near.indexOf(locked) + 1) % near.length];
+    const next = nextTarget(onScreen(), locked, g.player);
     if (next && next !== locked) lock(next);
   }
-  const events = new AbortController(), busy = () => ["pause", "npc-dialog", "picker"].some(id => document.getElementById(id)?.classList.contains("hidden") === false);
+  const events = new AbortController();
   for (const type of ["pointerdown", "keydown"]) window.addEventListener(type, () => { lastInput = clock(); }, { capture: true, passive: true, signal: events.signal });
-  window.addEventListener("keydown", event => {
-    if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey || busy() || !own.entered || event.target?.matches?.("input, textarea")) return;
-    event.preventDefault(); cycle();
-  }, { signal: events.signal });
+  onTab(() => own.entered, cycle, events.signal);
 
   // --- Other players
   const standings = () => [own, ...people.values()].filter(p => p.entered).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || a.id - b.id);
@@ -186,7 +177,7 @@ export function mountArena({ game: g, native, server, code = null, ticket = null
     peer.label = label;
     peer.avatar = native.avatar({ id: peer.id, name: peer.name, look: peer.look, x: peer.x, y: peer.y, f: 0 }, label, LAG_MS);
     if (peer.mate) mates.set(peer.id, peer);
-    if (locked === peer) label.classList.add("pka-locked");
+    if (locked === peer) label.classList.add("target-locked");
   }
   // A skill of another player can be aimed at this one.
   let self = null;
@@ -198,12 +189,13 @@ export function mountArena({ game: g, native, server, code = null, ticket = null
     const url = new URL(server + "/socket"); url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     let socket; try { socket = new WebSocketImpl(url.href); } catch { return again(); }
     ws = socket;
-    socket.onopen = () => socket.send(JSON.stringify({ t: "hello", v: PK_PROTOCOL, token, code, ticket, kit: native.kit, profile: { name: arenaName(native.name), look: native.look } }));
+    socket.onopen = () => socket.send(JSON.stringify({ t: "hello", v: PK_PROTOCOL, token, code, ticket, entry, kit: native.kit, profile: { name: arenaName(native.name), look: native.look } }));
     socket.onmessage = event => { if (ws === socket && !ended) { let message; try { message = JSON.parse(event.data); } catch { return; } receive(message); } };
     socket.onclose = event => {
       if (ws !== socket) return;
       ws = null; if (online) lostAt = clock(); online = false;
-      if (FINAL[event.reason]) finish(uiText(FINAL[event.reason])); else again();
+      if (event.reason?.startsWith("battle_")) finish(battleMessage(event.reason));
+      else if (FINAL[event.reason]) finish(uiText(FINAL[event.reason])); else again();
     };
   }
   function again() {
@@ -462,7 +454,7 @@ export function mountArena({ game: g, native, server, code = null, ticket = null
       if (changed) g.enemies = [...g.enemies.filter(enemy => !byTarget.has(enemy)), ...[...people.values()].filter(peer => peer.avatar && hittable(peer)).map(peer => peer.target)];
       if (own.entered && !dead) { g.hp = Math.max(1, hp); if (!online) g.addBuff("slow", 1, .1); }
       chat?.frame();
-      reticle.follow(locked);
+      reticle.follow(locked?.down ? null : locked?.avatar?.player?.view, locked?.look.peco ? 110 : 86);
       hud.frame({ online, joining: own.id === null, reviveIn: dead ? Math.max(0, reviveAt - at) : null, safeIn: !dead && !engaged && own.entered ? Math.max(0, safeUntil - at) : 0, held: at < heldUntil, combat: at - hurtAt < PK_COMBAT_MS });
       send(at);
     },
