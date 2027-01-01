@@ -2,7 +2,7 @@ name: Auto Sync
 
 on:
   schedule:
-    - cron: '23 * * * *'
+    - cron: '23 19 * * *' # 03:23 Taiwan time, daily
   workflow_dispatch:
     inputs:
       publish:
