@@ -839,6 +839,11 @@ html.phone-ui #hud #timer-box {
 .phone-ui #battle-controls:has([data-battle-control=enemySpeed]) .battle-auto-list:not([hidden]) {
   max-height:max(24px, calc(var(--strip-room) - 138px));
 }
+/* Same extra row: compact drop cards must end above the three fixed rows. */
+.phone-ui #hud:has([data-battle-control=enemySpeed]):has([data-battle-control="compact"]) #party-loot-feed {
+  --loot-end: calc(100dvh - var(--ph-controls-y) - 138px - 8px);
+  max-height: max(56px, var(--loot-end) - var(--loot-start));
+}
 .phone-ui #battle-controls:not(:has([data-battle-control=speed])) .battle-auto-list:not([hidden]) {
   max-height:max(48px, calc(var(--strip-room) - 48px));
 }
